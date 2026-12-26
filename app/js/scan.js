@@ -68,10 +68,14 @@ export function sharpness(src, [y0, y1, x0, x1]) {
 	return sum2 / n - m * m
 }
 
-/** One band of the card, enlarged and contrast-stretched for the reader. */
-export function strip(card, [y0, y1, x0, x1]) {
+/** One band of the card, enlarged and contrast-stretched for the reader.
+ *  mode 'adaptive' thresholds against the local average instead: needed when a bright area
+ *  (a text box) sits next to the printed code and fools a global threshold. */
+export function strip(card, [y0, y1, x0, x1], mode = 'stretch') {
 	const sx = card.width * x0, sy = card.height * y0, sw = card.width * (x1 - x0), sh = card.height * (y1 - y0)
-	const scale = Math.min(4, Math.max(1, 1800 / sw))
+	// Same scale for every band, from the card height: printed text then comes out at a size the
+	// reader handles well (too large fails as much as too small)
+	const scale = Math.min(4, Math.max(0.5, 1500 / card.height))
 	const c = canvas(Math.round(sw * scale), Math.round(sh * scale))
 	const ctx = c.getContext('2d', { willReadFrequently: true })
 	ctx.imageSmoothingQuality = 'high'
@@ -86,8 +90,28 @@ export function strip(card, [y0, y1, x0, x1]) {
 	for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > n * 0.02) { hi = v; break } }
 	const k = 255 / Math.max(1, hi - lo)
 	for (let i = 0; i < px.length; i += 4) { const g = Math.max(0, Math.min(255, (px[i] - lo) * k)); px[i] = px[i + 1] = px[i + 2] = g }
+	if (mode === 'adaptive') adaptive(px, c.width, c.height)
 	ctx.putImageData(img, 0, 0)
 	return c
+}
+function adaptive(px, w, h) {
+	const r = Math.max(10, Math.round(Math.min(w, h) / 5))
+	const sum = new Float64Array((w + 1) * (h + 1))
+	for (let y = 0; y < h; y++) {
+		let row = 0
+		for (let x = 0; x < w; x++) { row += px[(y * w + x) * 4]; sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row }
+	}
+	const out = new Uint8Array(w * h)
+	for (let y = 0; y < h; y++) {
+		const ya = Math.max(0, y - r), yb = Math.min(h, y + r + 1)
+		for (let x = 0; x < w; x++) {
+			const xa = Math.max(0, x - r), xb = Math.min(w, x + r + 1)
+			const n = (yb - ya) * (xb - xa)
+			const m = (sum[yb * (w + 1) + xb] - sum[ya * (w + 1) + xb] - sum[yb * (w + 1) + xa] + sum[ya * (w + 1) + xa]) / n
+			out[y * w + x] = px[(y * w + x) * 4] < m - 12 ? 0 : 255
+		}
+	}
+	for (let i = 0; i < out.length; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = out[i]
 }
 
 /** Cuts the on-screen frame out of the video (shown with object-fit: cover). */
@@ -126,12 +150,15 @@ export async function readCard(card, game, lang, index) {
 	texts.code = (await w.recognize(strip(card, g.ocr.code[0]))).data.text
 	let parsed = g.parse(texts)
 	const hasId = (p) => p.num || p.key || p.passcode
-	if (!hasId(parsed) && g.ocr.code[1]) {
-		texts.code += '\n' + (await w.recognize(strip(card, g.ocr.code[1]))).data.text
+	// Retries, cheapest first: local threshold on the same band, then a wider band
+	for (const [region, mode] of [[g.ocr.code[0], 'adaptive'], [g.ocr.code[1], 'stretch']]) {
+		if (hasId(parsed) || !region) break
+		texts.code += '\n' + (await w.recognize(strip(card, region, mode))).data.text
 		parsed = g.parse(texts)
 	}
 	if (game === 'yugioh' && !parsed.key && g.ocr.extra) {
 		texts.extra = (await w.recognize(strip(card, g.ocr.extra))).data.text
+		if (!/\d{8}/.test(texts.extra)) texts.extra += ' ' + (await w.recognize(strip(card, g.ocr.extra, 'adaptive'))).data.text
 		parsed = g.parse(texts)
 	}
 	let results = g.match(parsed, '', lang, index)
@@ -201,8 +228,11 @@ export class Scanner {
 	async tick() {
 		if (!this.running) return
 		if (this.paused || this.busy || !this.video.videoWidth || document.hidden) return this.schedule()
+		if (!this.guide.isConnected || !this.guide.getBoundingClientRect().width) return this.schedule()
 		const g = GAMES[this.getContext().game]
-		const card = cropToGuide(this.video, this.container, this.guide)
+		let card
+		try { card = cropToGuide(this.video, this.container, this.guide) } catch { return this.schedule() }
+		if (!card.width || !card.height) return this.schedule()
 		const th = thumb(card)
 		const moving = diff(th, this.prev) > 9
 		this.prev = th

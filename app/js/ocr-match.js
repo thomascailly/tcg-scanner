@@ -334,6 +334,14 @@ export function matchYgo(parsed, nameText, lang, index, sets, limit = 6) {
 		}
 	}
 	if (parsed.passcode) for (const c of index.byPass[useLang].get(parsed.passcode) ?? []) add(c, found.size ? 0 : 2, 'passcode')
+	// Same card, several printings (LOB-119, LOB-EN119, LOB-E119): a code printed with a region
+	// is a European or later print, closest to the region-coded lines. Exact region wins.
+	if (parsed.key && parsed.region) {
+		for (const r of found.values()) {
+			const reg = String(r.card.l).toUpperCase().match(/-([A-Z]{1,2})(?=[A-Z]?\d)/)?.[1]
+			if (reg) r.score += reg === parsed.region ? 0.6 : 0.4
+		}
+	}
 	let list = [...found.values()]
 	if (nameText && fold(nameText).length >= 3) {
 		if (!list.length) list = nameLookup(nameText, index.names[useLang]).map(([card, s]) => ({ card, lang: useLang, score: 0.5 + s, why: 'name' }))
