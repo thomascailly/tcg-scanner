@@ -8,8 +8,8 @@ dans les 4 semaines, apprise sur l'historique TCGplayer (Rarebox, depuis févrie
 
 Le calcul tourne côté serveur (job de nuit) : l'appli ne fait qu'afficher le résultat.
 
-Usage : python3 scripts/build-trends.py build/data
-Sortie : build/data/trends.json
+Usage : python3 scripts/build-trends.py build/data/<jeu> <jeu>     (jeu : pokemon, mtg, yugioh)
+Sortie : build/data/<jeu>/trends.json
 """
 import json, sys, glob, os, datetime, warnings
 import numpy as np
@@ -17,7 +17,9 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import roc_auc_score, brier_score_loss
 
-DATA = sys.argv[1] if len(sys.argv) > 1 else 'build/data'
+DATA = sys.argv[1] if len(sys.argv) > 1 else 'build/data/pokemon'
+GAME = sys.argv[2] if len(sys.argv) > 2 else 'pokemon'
+MAX_TRAIN = 1_500_000  # lignes d'apprentissage au plus (Magic en a beaucoup plus)
 HORIZON = 28          # jours
 THRESH = 0.10         # ±10 %
 MIN_PRICE = 1.0       # USD : en dessous, le prix est surtout du bruit
@@ -27,12 +29,19 @@ TEST_START = 20454    # 2026-01-01
 FEATURES = ['log_price', 'r1w', 'r4w', 'r13w', 'vol8w', 'dd26w', 'du26w', 'log_age_w',
             'japanese', 'reverse', 'chase', 'common', 'market_r4w', 'market_r13w']
 
-CHASE = {'Ultra Rare', 'Secret Rare', 'Illustration rare', 'Special illustration rare', 'Hyper rare',
+POKEMON_CHASE = {'Ultra Rare', 'Secret Rare', 'Illustration rare', 'Special illustration rare', 'Hyper rare',
          'Shiny Ultra Rare', 'Mega Hyper Rare', 'Character Rare', 'Character Super Rare', 'Shiny rare',
          'Shiny rare V', 'Shiny rare VMAX', 'Amazing Rare', 'Radiant Rare', 'Classic Collection',
          'Holo Rare VMAX', 'Holo Rare VSTAR', 'Holo Rare V', 'Rare Holo LV.X', 'Rare PRIME', 'LEGEND',
          'Triple Rare', 'Rare Shining', 'Gold Star', 'Crown', 'Black White Rare', 'Mega Attack Rare'}
-COMMON = {'Common', 'Uncommon', 'None'}
+# Rareté « recherchée », rareté commune, variante spéciale (reverse, foil, 1re édition) selon le jeu
+RULES = {
+    'pokemon': (lambda r: r in POKEMON_CHASE, lambda r: r in {'Common', 'Uncommon', 'None'}, lambda v: v == 'reverse'),
+    'mtg': (lambda r: r in {'mythic', 'special', 'bonus'}, lambda r: r in {'common', 'uncommon'}, lambda v: v in ('foil', 'etched')),
+    'yugioh': (lambda r: any(k in (r or '') for k in ('Secret', 'Ultimate', 'Ghost', 'Starlight', 'Collector', 'Quarter Century', 'Prismatic', 'Platinum')),
+               lambda r: (r or '').startswith(('Common', 'Short Print')), lambda v: v.startswith('1st')),
+}
+IS_CHASE, IS_COMMON, IS_SPECIAL = RULES[GAME]
 
 
 def epoch_day(s):
@@ -76,9 +85,12 @@ def card_features(days, prices, R, release, flags):
 
 
 def main():
-    sets = {s['id']: s for s in json.load(open(os.path.join(DATA, 'sets.json')))}
+    sets = {s['id'].replace('/', '_'): s for s in json.load(open(os.path.join(DATA, 'sets.json')))}
+    sets = {__import__('re').sub(r'[^\w.-]', '_', k): v for k, v in sets.items()}
     rarity = {}
     for lang in ('en', 'ja'):
+        if not os.path.exists(os.path.join(DATA, f'catalog-{lang}.json')):
+            continue
         for c in json.load(open(os.path.join(DATA, f'catalog-{lang}.json'))):
             rarity[c['i']] = c.get('r')
 
@@ -93,15 +105,16 @@ def main():
             continue
         rel = epoch_day(s.get('d'))
         for local_id, variants in h['c'].items():
-            r = rarity.get(f'{set_id}-{local_id}')
+            r = rarity.get(local_id if GAME == 'yugioh' else f'{set_id}-{local_id}')
             for vt, enc in variants.items():
                 days, prices = decode(enc)
                 if len(days) < 6:
                     continue
                 n_series += 1
                 release = rel if rel is not None else int(days[0])
-                flags = (s['rg'] == 'ja', vt == 'reverse', r in CHASE, r in COMMON)
-                key = (f'{set_id}-{local_id}', vt)
+                flags = (s.get('rg') == 'ja', IS_SPECIAL(vt), IS_CHASE(r), IS_COMMON(r))
+                cid = local_id if GAME == 'yugioh' else f'{set_id}-{local_id}'
+                key = (cid, vt)
                 # Historique d'apprentissage : une date par semaine, avec la cible à +28 jours
                 start, end = int(days[0]) + 91, last_day - HORIZON
                 if end > start:
@@ -135,6 +148,11 @@ def main():
     print(f'{n_series} séries, {len(X):,} observations hebdomadaires (prix ≥ {MIN_PRICE} $), '
           f'{len(Xn_all):,} cartes notées au {datetime.date(1970,1,1)+datetime.timedelta(days=int(last_day))}')
 
+    rng = np.random.default_rng(0)
+    if len(X) > MAX_TRAIN * 1.3:
+        keep = np.sort(rng.choice(len(X), size=int(MAX_TRAIN * 1.3), replace=False))
+        X, R, yd, yu = X[keep], R[keep], yd[keep], yu[keep]
+        print(f'  sous-échantillon de {len(X):,} lignes pour l\'apprentissage')
     train = (R + HORIZON) < TEST_START
     test = R >= TEST_START
     out = {'u': int(last_day), 'horizon_days': HORIZON, 'threshold': THRESH, 'min_price_usd': MIN_PRICE,

@@ -102,7 +102,7 @@ for (const [setId, cards] of series) {
 console.log(`eur.json : ${Object.keys(current).length} cartes avec prix Cardmarket (${files.length} relevés archivés)`)
 
 // 3. Taux BCE (on garde le précédent si le fichier manque)
-const metaPath = join(DATA, 'meta.json')
+const metaPath = join(DATA, '..', 'meta.json')
 const meta = existsSync(metaPath) ? readJson(metaPath) : { usdPerEur: 1.0704, rateDate: '2026-12-18' }
 if (ECB && existsSync(ECB)) {
 	const xml = readFileSync(ECB, 'utf8')
@@ -110,9 +110,6 @@ if (ECB && existsSync(ECB)) {
 	const time = xml.match(/time=['"](\d{4}-\d{2}-\d{2})['"]/)
 	if (rate) { meta.usdPerEur = Number(rate[1]); meta.rateDate = time?.[1] ?? meta.rateDate }
 }
-const usd = existsSync(join(DATA, 'prices-usd.json')) ? readJson(join(DATA, 'prices-usd.json')).u : null
-meta.usdUpdated = usd ? new Date(usd * 86400000).toISOString().slice(0, 10) : null
-meta.eurUpdated = lastDate ? lastDate.slice(0, 10) : null
 meta.built = new Date().toISOString()
 writeFileSync(metaPath, JSON.stringify(meta, null, 1))
 console.log('meta.json :', JSON.stringify(meta))
