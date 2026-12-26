@@ -1,0 +1,129 @@
+// Stockage des classeurs et des réglages.
+//
+// Tout passe par ce module : le reste de l'appli ne sait pas où vivent les données.
+// Aujourd'hui : IndexedDB sur le téléphone. Demain : la même interface, synchronisée avec un compte
+// (voir sync-firebase.js) pour retrouver ses classeurs en changeant de téléphone.
+
+const DB_NAME = 'classeur-tcg'
+const VERSION = 1
+let dbp = null
+let memory = { binders: new Map() }   // repli si IndexedDB est indisponible (navigation privée…)
+
+function open() {
+	if (dbp) return dbp
+	dbp = new Promise((resolve) => {
+		try {
+			const req = indexedDB.open(DB_NAME, VERSION)
+			req.onupgradeneeded = () => {
+				const d = req.result
+				if (!d.objectStoreNames.contains('binders')) d.createObjectStore('binders', { keyPath: 'id' })
+			}
+			req.onsuccess = () => resolve(req.result)
+			req.onerror = () => resolve(null)
+		} catch { resolve(null) }
+	})
+	return dbp
+}
+
+async function tx(mode, fn) {
+	const d = await open()
+	if (!d) return fn(null)
+	return new Promise((resolve, reject) => {
+		const t = d.transaction('binders', mode)
+		const st = t.objectStore('binders')
+		let result
+		Promise.resolve(fn(st)).then((r) => { result = r })
+		t.oncomplete = () => resolve(result)
+		t.onerror = () => reject(t.error)
+	})
+}
+const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
+
+const listeners = new Set()
+const emit = () => listeners.forEach((f) => f())
+
+export const store = {
+	onChange(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+
+	async binders() {
+		const list = await tx('readonly', (st) => (st ? reqP(st.getAll()) : [...memory.binders.values()]))
+		return list.sort((a, b) => a.createdAt - b.createdAt)
+	},
+	async binder(id) {
+		return tx('readonly', (st) => (st ? reqP(st.get(id)) : memory.binders.get(id)))
+	},
+	async save(binder) {
+		binder.updatedAt = Date.now()
+		await tx('readwrite', (st) => (st ? reqP(st.put(binder)) : memory.binders.set(binder.id, binder)))
+		emit(); sync.schedulePush()
+		return binder
+	},
+	async remove(id) {
+		await tx('readwrite', (st) => (st ? reqP(st.delete(id)) : memory.binders.delete(id)))
+		emit(); sync.schedulePush()
+	},
+	async create(name) {
+		return this.save({ id: crypto.randomUUID?.() ?? String(Date.now()), name, createdAt: Date.now(), items: [] })
+	},
+	async ensureDefault() {
+		const list = await this.binders()
+		return list.length ? list : [await this.create('Ma collection')]
+	},
+	/** Ajoute une carte (ou augmente la quantité si elle y est déjà avec la même langue, variante et état). */
+	async addItem(binderId, item) {
+		const b = await this.binder(binderId)
+		const key = `${item.lang}|${item.id}|${item.variant}|${item.condition}`
+		const found = b.items.find((x) => x.key === key)
+		if (found) found.qty += item.qty
+		else b.items.push({ key, ...item, addedAt: Date.now() })
+		return this.save(b)
+	},
+
+	/** Export complet, pour sauvegarder ou changer de téléphone sans compte. */
+	async exportAll() {
+		return JSON.stringify({ app: 'classeur-tcg', version: 1, exportedAt: new Date().toISOString(), binders: await this.binders() })
+	},
+	async importAll(text, { replace = false } = {}) {
+		const data = JSON.parse(text)
+		if (data.app !== 'classeur-tcg' || !Array.isArray(data.binders)) throw new Error('Fichier non reconnu')
+		if (replace) for (const b of await this.binders()) await this.remove(b.id)
+		for (const b of data.binders) {
+			if (!b.id || !Array.isArray(b.items)) continue
+			await this.save({ ...b, items: b.items.filter((i) => i.id && i.lang && i.qty > 0) })
+		}
+		return data.binders.length
+	},
+}
+
+// Réglages légers (langue, compteurs) : localStorage suffit
+export const settings = {
+	get(k, def) { try { const v = localStorage.getItem('ct.' + k); return v == null ? def : JSON.parse(v) } catch { return def } },
+	set(k, v) { try { localStorage.setItem('ct.' + k, JSON.stringify(v)) } catch { /* stockage plein ou désactivé */ } },
+}
+
+/**
+ * Synchronisation avec un compte.
+ * Interface attendue d'un adaptateur : { name, signIn(), signOut(), user(), push(binders), pull() -> binders }
+ * Tant qu'aucun adaptateur n'est branché, rien ne sort du téléphone.
+ */
+export const sync = {
+	adapter: null,
+	timer: null,
+	use(adapter) { this.adapter = adapter },
+	schedulePush() {
+		if (!this.adapter?.user?.()) return
+		clearTimeout(this.timer)
+		this.timer = setTimeout(async () => { this.adapter.push(await store.binders()).catch(console.warn) }, 2000)
+	},
+	async pullAndMerge() {
+		if (!this.adapter?.user?.()) return
+		const remote = await this.adapter.pull()
+		for (const b of remote ?? []) {
+			const local = await store.binder(b.id)
+			if (!local || (b.updatedAt ?? 0) > (local.updatedAt ?? 0)) {
+				await tx('readwrite', (st) => (st ? reqP(st.put(b)) : memory.binders.set(b.id, b)))
+			}
+		}
+		emit()
+	},
+}

@@ -1,0 +1,9 @@
+node_modules/
+.cache/
+build/
+_site/
+android/
+app/data
+tests/shots/
+tests/camera.y4m
+__pycache__/

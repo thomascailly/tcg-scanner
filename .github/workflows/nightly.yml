@@ -1,0 +1,71 @@
+name: Données de prix et mise en ligne
+
+on:
+  schedule:
+    - cron: '23 6 * * *'        # chaque jour vers 7 h 23 (Paris, heure d'hiver), après la publication du guide Cardmarket
+  workflow_dispatch:             # bouton « Run workflow » pour lancer à la main
+  push:
+    branches: [main]
+    paths: ['app/**', 'scripts/**', '.github/workflows/nightly.yml']
+
+permissions:
+  contents: write                # pour committer l'archive Cardmarket du jour
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: pip install numpy scikit-learn
+      - uses: actions/cache@v4
+        with:
+          path: .cache
+          key: sources-${{ github.run_id }}
+          restore-keys: sources-
+      - name: Construire les données
+        run: bash scripts/build-all.sh
+      - name: Tests de reconnaissance
+        run: node scripts/test-ocr-match.mjs build/data
+      - name: Archiver le relevé Cardmarket du jour
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add archive
+          if ! git diff --cached --quiet; then
+            git commit -m "Relevé Cardmarket $(date -u +%F)"
+            git push
+          fi
+      - name: Assembler le site
+        run: |
+          rm -rf _site
+          cp -r app _site
+          rm -rf _site/data
+          cp -r build/data _site/data
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

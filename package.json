@@ -1,0 +1,22 @@
+{
+  "name": "classeur-tcg",
+  "version": "0.1.0",
+  "description": "Scanner, collection et cote des cartes Pokémon (FR, EN, JA)",
+  "scripts": {
+    "test": "node scripts/test-ocr-match.mjs build/data && python3 tests/e2e.py",
+    "data": "bash scripts/build-all.sh",
+    "dev": "ln -sfn ../build/data app/data && python3 -m http.server 8080 --directory app",
+    "android": "npx cap add android; npx cap sync android"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "tsx": "^4.23.16"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^7.0.0"
+  },
+  "type": "module"
+}

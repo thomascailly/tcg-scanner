@@ -1,0 +1,8 @@
+{
+	"appId": "fr.thomascailly.classeurtcg",
+	"appName": "Classeur TCG",
+	"webDir": "app",
+	"android": {
+		"allowMixedContent": false
+	}
+}

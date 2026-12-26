@@ -1,0 +1,37 @@
+name: APK Android de test
+
+# Lancement manuel : onglet Actions > « APK Android de test » > Run workflow.
+# L'APK (version debug, non signée pour le Play Store) se télécharge en bas de la page du run.
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24          # Capacitor 9 demande Node 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - name: Créer le projet Android à partir de l'appli web
+        run: |
+          rm -f app/data
+          npx cap add android
+          npx cap sync android
+      - name: Autoriser la caméra
+        run: |
+          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />#' android/app/src/main/AndroidManifest.xml
+          grep -n "CAMERA" android/app/src/main/AndroidManifest.xml
+      - name: Compiler
+        run: cd android && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: classeur-tcg-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
