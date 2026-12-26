@@ -117,11 +117,13 @@ export function priceOf(g, cardId, variant) {
 	const eurTrend = e?.[0] ?? e?.[1] ?? null
 	const perPrinting = d.eurScope !== 'card' && !eurEntry.all
 	const useEur = eurTrend != null && perPrinting && GAMES[g].eurFirst
-	const value = useEur ? eurTrend : (usdAsEur ?? (perPrinting ? eurTrend : null) ?? eurTrend)
+	// A price for the card across every printing (Yu-Gi-Oh! on Cardmarket) is a floor, not the
+	// value of this printing: an old first print can be worth 100 times its latest reprint
+	const value = useEur ? eurTrend : (usdAsEur ?? (perPrinting ? eurTrend : null))
 	return {
 		usd, usdDay: u?.[2], usdAsEur,
 		cm: e ? { trend: e[0], avg30: e[1], avg7: e[2], avg1: e[3], low: e[4], all: !perPrinting } : null,
-		value,
+		value, floor: value == null && !perPrinting ? eurTrend : null,
 		source: value == null ? null : useEur || (usdAsEur == null && eurTrend != null) ? 'cm' : 'tcg',
 	}
 }

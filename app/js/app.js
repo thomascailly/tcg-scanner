@@ -69,7 +69,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			${img(g, card, lang)}
 			<span class="main"><b>${esc(card.n)}</b>
 				<span class="sub"><span class="flag">${langChip(lang)}</span> ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(card, s))}${variant ? ' · ' + esc(variantLabel(g, variant)) : ''}</span>${extra}</span>
-			<span class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${fmtEur(value)}${riskBadge(g, card.i, v)}</span>
+			<span class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${value == null && p.floor != null ? `<small>${t('price.from')}</small> ${fmtEur(p.floor)}` : fmtEur(value)}${riskBadge(g, card.i, v)}</span>
 		</a></li>`
 	}
 
@@ -102,6 +102,15 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 	}
 	function closeSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = '' }
 
+	// "98 649 cards, 59 386 with a French name": the catalog keeps every printing, and shows the
+	// English name where the French one is not known
+	function countLine(cards, lang) {
+		const nf = (n) => n.toLocaleString(document.documentElement.lang === 'en' ? 'en-GB' : 'fr-FR')
+		const named = cards.reduce((a, c) => a + (c.nf ? 0 : 1), 0)
+		return named < cards.length
+			? t('search.countNamed', { n: nf(cards.length), k: nf(named), lang: t('lang.' + lang).toLowerCase() })
+			: t('search.count', { n: nf(cards.length), lang: t('lang.' + lang).toLowerCase() })
+	}
 	function langChips(onChange) {
 		const g = GAMES[state.game]
 		return `<div class="seg" role="group" aria-label="${t('cards.lang')}"><span class="seg-label">${t('cards.lang')}</span>${g.langs.map((l) =>
@@ -125,7 +134,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			<div class="searchbar">
 				<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
 				<input id="q" type="search" autocomplete="off" placeholder="${esc(t(g === 'yugioh' ? 'search.placeholder.yugioh' : 'search.placeholder'))}" value="${esc(state.query)}" aria-label="${esc(t('search.placeholder'))}"></label>
-				<div class="searchmeta">${langChips()}<span class="muted small">${t('search.count', { n: cards.length.toLocaleString(document.documentElement.lang === 'en' ? 'en-GB' : 'fr-FR'), lang: t('lang.' + lang).toLowerCase() })}</span></div>
+				<div class="searchmeta">${langChips()}<span class="muted small">${countLine(cards, lang)}</span></div>
 			</div>
 			<div id="results"></div>`
 		bindLangChips(view, () => viewSearch())
@@ -192,7 +201,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 					<p class="muted small" id="othername"></p>
 					<dl class="facts">
 						<dt>${t(g === 'yugioh' ? 'card.code' : 'card.number')}</dt><dd>${esc(GAMES[g].numberLabel(card, s))}</dd>
-						${card.r ? `<dt>${t('card.rarity')}</dt><dd>${esc(card.r)}</dd>` : ''}
+						${card.r ? `<dt>${t('card.rarity')}</dt><dd>${esc(t('rarity.' + card.r, {}, card.r))}</dd>` : ''}
 						${s.d ? `<dt>${t('card.release')}</dt><dd>${esc(fmtDate(s.d))}</dd>` : ''}
 						${card.il ? `<dt>${t('card.artist')}</dt><dd>${esc(card.il)}</dd>` : ''}
 						${card.rm ? `<dt>${t('card.regulation')}</dt><dd>${esc(card.rm)}</dd>` : ''}
@@ -212,8 +221,8 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			const m = G(g).trendMeta?.metrics
 			$('#pricebox').innerHTML = `
 				<section class="value">
-					<div><span class="muted small">${t('card.value')}</span><b class="bigprice">${fmtEur(p.value)}</b>
-						<span class="muted small">${t(p.source === 'cm' ? 'card.source.cm' : p.source === 'tcg' ? 'card.source.tcg' : 'card.source.none')}</span></div>
+					<div><span class="muted small">${t('card.value')}</span><b class="bigprice">${p.value == null && p.floor != null ? `<small>${t('price.from')}</small> ${fmtEur(p.floor)}` : fmtEur(p.value)}</b>
+						<span class="muted small">${t(p.source === 'cm' ? 'card.source.cm' : p.source === 'tcg' ? 'card.source.tcg' : p.floor != null ? 'card.source.floor' : 'card.source.none')}</span></div>
 					<dl class="facts">
 						${p.cm && !p.cm.all ? `<dt>Cardmarket</dt><dd>${t('card.cm.trend', { v: fmtEur(p.cm.trend) })}${p.cm.avg30 != null ? ' · ' + t('card.cm.avg', { a7: fmtEur(p.cm.avg7), a30: fmtEur(p.cm.avg30) }) : ''}${p.cm.low != null ? ' · ' + t('card.cm.low', { v: fmtEur(p.cm.low) }) : ''}</dd>` : ''}
 						${p.cm?.all ? `<dt>Cardmarket</dt><dd>${t('card.cm.all', { v: fmtEur(p.cm.trend) })}</dd>` : ''}

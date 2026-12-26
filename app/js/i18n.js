@@ -11,7 +11,10 @@ const fr = {
 	'error.load': 'Impossible de charger les données : {msg}', 'error.generic': 'Erreur : {msg}',
 	'game.pick': 'Jeu', 'cards.lang': 'Cartes en',
 	'search.placeholder': 'Nom, extension ou numéro', 'search.placeholder.yugioh': 'Nom ou code (LOB-FR119)',
-	'search.count': '{n} cartes en {lang}', 'search.results': '{n} résultat(s)', 'search.first': '60 premiers résultats',
+	'rarity.Common': 'Commune', 'rarity.Uncommon': 'Peu commune', 'rarity.Mythic rare': 'Rare mythique', 'rarity.Special': 'Spéciale',
+	'rarity.Rare Holo': 'Rare holo', 'rarity.Double rare': 'Double rare', 'rarity.Illustration rare': 'Illustration rare',
+	'rarity.Special illustration rare': 'Illustration spéciale rare', 'rarity.Ultra Rare': 'Ultra rare', 'rarity.Hyper rare': 'Hyper rare',
+	'search.count': '{n} cartes en {lang}', 'search.countNamed': '{n} cartes, {k} avec nom {lang}', 'search.results': '{n} résultat(s)', 'search.first': '60 premiers résultats',
 	'search.none': 'Aucune carte trouvée. Essaie un autre nom, ou change la langue des cartes.',
 	'home.collection': 'Ta collection', 'home.change4w': '{v} sur 4 semaines', 'home.recent': 'Derniers ajouts',
 	'home.risk': 'Plus fort risque de baisse', 'home.rise': 'Hausse la plus probable', 'home.top': 'Les plus chères',
@@ -21,7 +24,7 @@ const fr = {
 	'card.notFound': 'Carte introuvable.', 'card.number': 'Numéro', 'card.code': 'Code', 'card.rarity': 'Rareté',
 	'card.release': 'Sortie', 'card.artist': 'Illustration', 'card.regulation': 'Régulation', 'card.otherName': 'Nom {lang} : {name}',
 	'card.variant': 'Version', 'card.value': 'Valeur estimée', 'card.source.cm': 'Tendance Cardmarket',
-	'card.source.tcg': 'Prix TCGplayer converti', 'card.source.none': 'Pas de prix connu',
+	'card.source.tcg': 'Prix TCGplayer converti', 'card.source.none': 'Pas de prix connu', 'card.source.floor': 'Prix de cette impression inconnu : plus bas prix toutes éditions', 'price.from': 'dès',
 	'card.cm': 'Cardmarket (Europe)', 'card.cm.trend': 'Tendance {v}', 'card.cm.avg': 'Moyenne 7 j {a7} · 30 j {a30}',
 	'card.cm.low': 'Dès {v}', 'card.cm.all': 'Prix Cardmarket le plus bas, toutes éditions : {v}',
 	'card.tcg': 'TCGplayer (États-Unis)', 'card.tcg.market': 'Marché {usd} ≈ {eur}', 'card.tcg.date': 'Relevé du {date}',
@@ -101,7 +104,7 @@ const en = {
 	'error.load': 'Could not load the data: {msg}', 'error.generic': 'Error: {msg}',
 	'game.pick': 'Game', 'cards.lang': 'Cards in',
 	'search.placeholder': 'Name, set or number', 'search.placeholder.yugioh': 'Name or code (LOB-EN119)',
-	'search.count': '{n} cards in {lang}', 'search.results': '{n} result(s)', 'search.first': 'First 60 results',
+	'search.count': '{n} cards in {lang}', 'search.countNamed': '{n} cards, {k} with a {lang} name', 'search.results': '{n} result(s)', 'search.first': 'First 60 results',
 	'search.none': 'No card found. Try another name, or change the card language.',
 	'home.collection': 'Your collection', 'home.change4w': '{v} over 4 weeks', 'home.recent': 'Recently added',
 	'home.risk': 'Highest risk of a drop', 'home.rise': 'Most likely to rise', 'home.top': 'Most valuable',
@@ -111,7 +114,7 @@ const en = {
 	'card.notFound': 'Card not found.', 'card.number': 'Number', 'card.code': 'Code', 'card.rarity': 'Rarity',
 	'card.release': 'Released', 'card.artist': 'Artist', 'card.regulation': 'Regulation', 'card.otherName': '{lang} name: {name}',
 	'card.variant': 'Version', 'card.value': 'Estimated value', 'card.source.cm': 'Cardmarket trend',
-	'card.source.tcg': 'TCGplayer price, converted', 'card.source.none': 'No known price',
+	'card.source.tcg': 'TCGplayer price, converted', 'card.source.none': 'No known price', 'card.source.floor': "This printing's price is unknown: lowest price across printings", 'price.from': 'from',
 	'card.cm': 'Cardmarket (Europe)', 'card.cm.trend': 'Trend {v}', 'card.cm.avg': '7-day avg {a7} · 30-day {a30}',
 	'card.cm.low': 'From {v}', 'card.cm.all': 'Lowest Cardmarket price, any printing: {v}',
 	'card.tcg': 'TCGplayer (United States)', 'card.tcg.market': 'Market {usd} ≈ {eur}', 'card.tcg.date': 'As of {date}',
@@ -191,9 +194,9 @@ export function setUiLang(l) {
 	settings.set('uiLang', l)
 	document.documentElement.lang = l
 }
-export function t(key, vars = {}) {
+export function t(key, vars = {}, fallback) {
 	const d = DICTS[uiLang() ?? 'fr'] ?? fr
-	const s = d[key] ?? fr[key] ?? key
+	const s = d[key] ?? (fallback ?? fr[key] ?? key)
 	return s.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? ''))
 }
 export const locale = () => (uiLang() === 'en' ? 'en-GB' : 'fr-FR')

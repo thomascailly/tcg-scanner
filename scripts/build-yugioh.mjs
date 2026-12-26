@@ -46,13 +46,38 @@ if (existsSync(rbDir)) {
 		}
 	}
 }
-const rbCache = new Map()
-function rbSet(setId) {
-	if (!rbCache.has(setId)) {
-		const p = join(RB, 'data', 'yugioh', setId + '.json')
-		rbCache.set(setId, existsSync(p) ? readJson(p) : null)
+// Every Rarebox set file, indexed by printing code: its file names don't always match
+// YGOPRODeck's set names ("the-legend-of-blue-eyes-white-dragon" vs "legend-of-blue-eyes-white-dragon"),
+// and one code can sit in two files (LOB-EN119: worldwide English print and 25th anniversary reprint)
+const rbByCode = new Map()
+const rbData = join(RB, 'data', 'yugioh')
+if (existsSync(rbData)) {
+	for (const f of readdirSync(rbData)) {
+		if (!f.endsWith('.json')) continue
+		const stem = f.slice(0, -5)
+		for (const [code, series] of Object.entries(readJson(join(rbData, f)).cards ?? {})) {
+			const k = code.toUpperCase()
+			if (!rbByCode.has(k)) rbByCode.set(k, [])
+			rbByCode.get(k).push({ stem, series })
+		}
 	}
-	return rbCache.get(setId)
+}
+const words = (x) => new Set(x.split('-').filter((w) => w && w !== 'the'))
+function rbSeries(code, setId) {
+	const list = rbByCode.get(code)
+	if (!list) return null
+	if (list.length === 1) return list[0].series
+	// Same name first, then the file whose name shares the most words with the set
+	const a = words(setId)
+	let best = null, bestScore = -1
+	for (const x of list) {
+		if (x.stem === setId) return x.series
+		const b = words(x.stem)
+		const common = [...a].filter((w) => b.has(w)).length
+		const score = common / (a.size + b.size - common || 1)
+		if (score > bestScore) { best = x; bestScore = score }
+	}
+	return best.series
 }
 
 const catEn = [], catFr = [], usd = {}, eur = {}, hist = new Map()
@@ -70,7 +95,7 @@ for (const c of enCards) {
 		}
 		const s = setFor(ps.set_name)
 		const setId = sets[s].id
-		const series = rbSet(setId)?.cards?.[code] ?? null
+		const series = rbSeries(code, setId)
 		const variants = series ? Object.keys(series).filter((k) => series[k]?.length) : []
 		const tp = prodByCode.get(code)
 		const v = (variants.length ? variants : ['unlimited']).map((t) => (tp ? { t, tp } : { t }))
