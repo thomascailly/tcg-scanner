@@ -1,15 +1,16 @@
-// Chargement des données (catalogues, prix, tendances, historiques) et recherche.
+// Loads each game's data (catalogs, prices, trends, history) on demand, and answers searches.
 import { CONFIG } from './config.js'
-import { fold, normNumber } from './ocr-match.js'
+import { GAMES } from './games.js'
+import { fold, normNumber, codeKey } from './ocr-match.js'
+import { t, locale } from './i18n.js'
 
 const cache = new Map()
 async function getJson(path, onProgress) {
 	if (cache.has(path)) return cache.get(path)
 	const p = (async () => {
 		const res = await fetch(CONFIG.dataBase + path)
-		if (!res.ok) throw new Error(`${path} : ${res.status}`)
+		if (!res.ok) throw new Error(`${path}: ${res.status}`)
 		if (!onProgress || !res.body) return res.json()
-		// Lecture en flux pour afficher les octets reçus
 		const reader = res.body.getReader(); const chunks = []; let got = 0
 		for (;;) {
 			const { done, value } = await reader.read()
@@ -24,132 +25,145 @@ async function getJson(path, onProgress) {
 }
 const optional = (path) => getJson(path).catch(() => null)
 
-export const db = {
-	sets: [], catalogs: {}, byId: {}, search: {}, usd: {}, eur: {}, trends: {}, trendMeta: null, meta: {},
+export const meta = { usdPerEur: 1.0704, rateDate: '2026-12-18' }
+const G = {}           // per-game data, loaded on demand
+export const game = (g) => G[g]
+
+export async function loadMeta() {
+	Object.assign(meta, (await optional('meta.json')) ?? {})
 }
 
-export async function loadCore(onProgress) {
-	const [sets, usd, eur, trends, meta] = await Promise.all([
-		getJson('sets.json'), optional('prices-usd.json'), optional('eur.json'), optional('trends.json'), optional('meta.json'),
+export async function loadGame(g) {
+	if (G[g]?.ready) return G[g]
+	const [sets, usd, eur, trends] = await Promise.all([
+		getJson(`${g}/sets.json`), optional(`${g}/prices-usd.json`), optional(`${g}/eur.json`), optional(`${g}/trends.json`),
 	])
-	db.sets = sets
-	db.usd = usd?.p ?? {}
-	db.usdUpdated = usd?.u
-	db.eur = eur?.p ?? {}
-	db.eurUpdated = eur?.u
-	db.trends = trends?.t ?? {}
-	if (trends) { const { t, ...rest } = trends; db.trendMeta = rest }
-	db.meta = meta ?? { usdPerEur: 1.0704, rateDate: '2026-12-18' }
-	return db
+	const { t: tr, ...trendMeta } = trends ?? {}
+	G[g] = {
+		id: g, sets, catalogs: {}, byId: {}, search: {},
+		usd: usd?.p ?? {}, usdUpdated: usd?.u, eur: eur?.p ?? {}, eurUpdated: eur?.u, eurScope: eur?.scope,
+		trends: tr ?? {}, trendMeta: trends ? trendMeta : null, ready: true,
+	}
+	return G[g]
 }
 
-export async function loadCatalog(lang, onProgress) {
-	if (db.catalogs[lang]) return db.catalogs[lang]
-	const cards = await getJson(`catalog-${lang}.json`, onProgress)
-	db.catalogs[lang] = cards
+export async function loadCatalog(g, lang, onProgress) {
+	const d = await loadGame(g)
+	if (d.catalogs[lang]) return d.catalogs[lang]
+	const cards = await getJson(`${g}/catalog-${lang}.json`, onProgress)
+	if (g === 'mtg') expandMtg(cards)
 	const byId = new Map(), idx = new Array(cards.length)
 	cards.forEach((c, i) => {
 		byId.set(c.i, c)
-		const s = db.sets[c.s]
-		idx[i] = fold(c.n) + ' | ' + fold(setName(s, lang)) + ' ' + (s.ab ?? '').toLowerCase() + ' ' + s.id.toLowerCase()
+		const s = d.sets[c.s]
+		idx[i] = fold(c.n) + ' | ' + fold(setName(s, lang)) + ' ' + (s.ab ?? '').toLowerCase() + ' ' + s.id.toLowerCase() + (g === 'yugioh' ? ' ' + c.l.toLowerCase() : '')
 	})
-	db.byId[lang] = byId
-	db.search[lang] = idx
+	d.catalogs[lang] = cards; d.byId[lang] = byId; d.search[lang] = idx
 	return cards
 }
 
-export function setName(s, lang) {
-	return s.n?.[lang] ?? s.n?.en ?? s.n?.fr ?? s.n?.ja ?? s.id
+// The Magic catalog is stored compact (~100k printings): expand it once loaded
+const MTG_FINISH = { n: 'normal', f: 'foil', e: 'etched' }
+const MTG_RARITY = { c: 'Common', u: 'Uncommon', r: 'Rare', m: 'Mythic rare', s: 'Special', b: 'Bonus' }
+function expandMtg(cards) {
+	for (const c of cards) {
+		if (typeof c.v === 'string') c.v = [...c.v].map((ch) => (c.tp ? { t: MTG_FINISH[ch] ?? ch, tp: c.tp } : { t: MTG_FINISH[ch] ?? ch }))
+		if (c.r?.length === 1) c.r = MTG_RARITY[c.r] ?? c.r
+		if (c.im?.length === 32) c.im = c.im.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+	}
 }
 
-export function imageUrl(card, lang, size = 'low') {
-	const s = db.sets[card.s]
-	const l = s.rg === 'ja' ? 'ja' : lang === 'ja' ? 'en' : lang
-	return `${CONFIG.images}/${l}/${s.se}/${s.id}/${card.l}/${size}.webp`
+export const findCard = (g, lang, id) => G[g]?.byId[lang]?.get(id) ?? null
+export const setOf = (g, card) => G[g].sets[card.s]
+export function setName(s, lang) { return s?.n?.[lang] ?? s?.n?.en ?? s?.n?.fr ?? s?.n?.ja ?? s?.id ?? '' }
+
+// Image sources, best first; the app falls back to the next one, then to a drawn placeholder
+export function imageUrls(g, card, lang, size = 'low') {
+	return GAMES[g].images(card, G[g].sets[card.s], lang, size)
 }
-// En cas d'image manquante : version anglaise, puis vignette neutre
-export function imgFallback(img) {
-	const src = img.getAttribute('src') ?? ''
-	if (/\/fr\//.test(src)) img.src = src.replace('/fr/', '/en/')
-	else { img.onerror = null; img.alt = ''; img.removeAttribute('src'); img.classList.add('noimg') }
+export function placeholder(g, card) {
+	const s = G[g].sets[card.s]
+	const esc = (x) => String(x ?? '').replace(/[<&'"]/g, '').slice(0, 9)
+	const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 63 88'><rect width='63' height='88' rx='3' fill='#1d222b'/><rect x='3.5' y='3.5' width='56' height='81' rx='2' fill='none' stroke='#3a414e'/><text x='31.5' y='40' font-family='sans-serif' font-size='8' font-weight='700' fill='#f0c23b' text-anchor='middle'>${esc(s.ab ?? s.id)}</text><text x='31.5' y='53' font-family='sans-serif' font-size='7' fill='#98a0ad' text-anchor='middle'>${esc(card.l)}</text></svg>`
+	return 'data:image/svg+xml,' + encodeURIComponent(svg)
 }
 
 const dayToDate = (d) => new Date(d * 86400000)
-export const fmtDay = (d) => dayToDate(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })
-const eurFmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR' })
-const usdFmt = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'USD' })
-export const fmtEur = (x) => (x == null || !isFinite(x) ? '—' : eurFmt.format(x))
-export const fmtUsd = (x) => (x == null || !isFinite(x) ? '—' : usdFmt.format(x))
-export const pct = (x) => (x == null ? '—' : `${Math.round(x * 100)} %`)
+export const fmtDay = (d) => (d == null ? '—' : dayToDate(d).toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' }))
+export const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
+export const fmtEur = (x) => (x == null || !isFinite(x) ? '—' : new Intl.NumberFormat(locale(), { style: 'currency', currency: 'EUR' }).format(x))
+export const fmtUsd = (x) => (x == null || !isFinite(x) ? '—' : new Intl.NumberFormat(locale(), { style: 'currency', currency: 'USD' }).format(x))
+export const pct = (x) => (x == null ? '—' : new Intl.NumberFormat(locale(), { style: 'percent', maximumFractionDigits: 0 }).format(x))
+export const signedEur = (x) => (x >= 0 ? '+' : '−') + fmtEur(Math.abs(x))
 
-export const VARIANT_LABEL = { normal: 'Normale', holo: 'Holo', reverse: 'Reverse', firstEdition: '1re édition', unlimited: 'Unlimited', wPromo: 'Promo W' }
-
+export function variantLabel(g, v) {
+	const l = GAMES[g].variants[v]
+	return l ? l[document.documentElement.lang === 'en' ? 1 : 0] : v
+}
 export function variantsOf(card) {
 	return card.v.filter((v, i, a) => a.findIndex((x) => x.t === v.t) === i).map((v) => v.t)
 }
 
-/** Prix d'une carte : Cardmarket en priorité (euros), sinon TCGplayer converti. */
-export function priceOf(cardId, variant) {
-	const usdList = db.usd[cardId] ?? []
+/** Price of a printing: Cardmarket (EUR) first where it is per printing, otherwise TCGplayer converted. */
+export function priceOf(g, cardId, variant) {
+	const d = G[g]
+	if (!d) return { value: null }
+	const usdList = d.usd[cardId] ?? []
 	const u = usdList.find((x) => x[0] === variant) ?? (variant ? null : usdList[0])
-	const e = db.eur[cardId]?.[variant] ?? (variant ? null : Object.values(db.eur[cardId] ?? {})[0])
+	const eurEntry = d.eur[cardId] ?? {}
+	const e = eurEntry[variant] ?? eurEntry.all ?? (variant ? null : Object.values(eurEntry)[0])
 	const usd = u ? u[1] : null
-	const usdAsEur = usd != null ? usd / db.meta.usdPerEur : null
+	const usdAsEur = usd != null ? usd / meta.usdPerEur : null
 	const eurTrend = e?.[0] ?? e?.[1] ?? null
+	const perPrinting = d.eurScope !== 'card' && !eurEntry.all
+	const useEur = eurTrend != null && perPrinting && GAMES[g].eurFirst
+	const value = useEur ? eurTrend : (usdAsEur ?? (perPrinting ? eurTrend : null) ?? eurTrend)
 	return {
 		usd, usdDay: u?.[2], usdAsEur,
-		cm: e ? { trend: e[0], avg30: e[1], avg7: e[2], avg1: e[3], low: e[4] } : null,
-		value: eurTrend ?? usdAsEur,
-		source: eurTrend != null ? 'Cardmarket' : usd != null ? 'TCGplayer' : null,
+		cm: e ? { trend: e[0], avg30: e[1], avg7: e[2], avg1: e[3], low: e[4], all: !perPrinting } : null,
+		value,
+		source: value == null ? null : useEur || (usdAsEur == null && eurTrend != null) ? 'cm' : 'tcg',
 	}
 }
 
-/** Variante par défaut : la première qui a un prix. */
-export function defaultVariant(card) {
+export function defaultVariant(g, card) {
+	const d = G[g]
 	const vs = variantsOf(card)
-	return vs.find((v) => db.eur[card.i]?.[v] || (db.usd[card.i] ?? []).some((x) => x[0] === v)) ?? vs[0]
+	return vs.find((v) => d.eur[card.i]?.[v] || (d.usd[card.i] ?? []).some((x) => x[0] === v)) ?? vs[0]
 }
 
-export function trendOf(cardId, variant) {
-	const t = db.trends[cardId]?.[variant]
-	if (!t) return null
-	return { down: t[0], up: t[1], reasons: t[2], r4w: t[3], r13w: t[4] }
+export function trendOf(g, cardId, variant) {
+	const x = G[g]?.trends[cardId]?.[variant]
+	return x ? { down: x[0], up: x[1], reasons: x[2], r4w: x[3], r13w: x[4] } : null
+}
+export function trendLabel(tr) {
+	if (!tr) return null
+	if (tr.down >= 0.2) return { cls: 'down', text: t('trend.highDown') }
+	if (tr.down >= 0.1 && tr.up >= 0.25) return { cls: '', text: t('trend.volatile') }
+	if (tr.down >= 0.1) return { cls: 'down', text: t('trend.down') }
+	if (tr.up >= 0.3) return { cls: 'up', text: t('trend.up') }
+	return { cls: '', text: t('trend.stable') }
 }
 
-export function trendLabel(t) {
-	if (!t) return null
-	if (t.down >= 0.2) return { cls: 'down', text: 'Risque de baisse élevé' }
-	if (t.down >= 0.1 && t.up >= 0.25) return { cls: '', text: 'Prix instable : hausse ou baisse possibles' }
-	if (t.down >= 0.1) return { cls: 'down', text: 'Risque de baisse' }
-	if (t.up >= 0.3) return { cls: 'up', text: 'Hausse possible' }
-	return { cls: '', text: 'Plutôt stable' }
-}
-
-export const REASONS = {
-	young: 'Extension sortie il y a moins de 3 mois : les prix baissent souvent après la sortie.',
-	spike: 'Prix plus de 40 % au-dessus de son plus bas des 6 derniers mois.',
-	near_high: 'Proche de son plus haut des 6 derniers mois.',
-	near_low: 'Proche de son plus bas des 6 derniers mois.',
-	falling: 'En baisse de plus de 10 % sur 4 semaines.',
-	rising: 'En hausse de plus de 10 % sur 4 semaines.',
-	volatile: 'Prix très instable ces 8 dernières semaines.',
-	stable: 'Prix très stable ces 8 dernières semaines.',
-}
-
-/** Recherche plein texte : tous les mots doivent apparaître ; « 6/165 » ou « 151 6 » cherchent un numéro. */
-export function searchCards(lang, query, limit = 60) {
-	const cards = db.catalogs[lang]; const idx = db.search[lang]
+/** Full-text search: every word must match; "6/165", "151 6" or "LOB-119" look up numbers and codes. */
+export function searchCards(g, lang, query, limit = 60) {
+	const d = G[g]
+	const cards = d?.catalogs[lang]; const idx = d?.search[lang]
 	if (!cards) return []
 	const q = fold(query)
 	if (!q) return []
 	const frac = query.match(/(\w{0,3}\d+)\s*\/\s*(\d+)/)
+	const ygo = g === 'yugioh' && /^[a-z0-9]{2,5}-[a-z]{0,2}\d/i.test(query.trim()) ? codeKey(query.trim()) : null
 	const words = q.split(' ').filter(Boolean)
 	const out = []
 	for (let i = 0; i < cards.length; i++) {
 		const c = cards[i]
 		let score = 0
-		if (frac) {
-			if (normNumber(c.l) !== normNumber(frac[1]) || db.sets[c.s].t !== Number(frac[2])) continue
+		if (ygo) {
+			if (codeKey(c.l) !== ygo) continue
+			score = 5
+		} else if (frac) {
+			if (normNumber(c.l) !== normNumber(frac[1]) || d.sets[c.s].t !== Number(frac[2])) continue
 			score = 5
 		} else {
 			let ok = true
@@ -164,28 +178,18 @@ export function searchCards(lang, query, limit = 60) {
 			else if (name.startsWith(q)) score += 3
 			else if (name.includes(q)) score += 1
 		}
-		const p = priceOf(c.i, null).value
-		out.push([score, p ?? -1, c])
+		out.push([score, priceOf(g, c.i, null).value ?? -1, c])
 	}
 	out.sort((a, b) => b[0] - a[0] || b[1] - a[1])
 	return out.slice(0, limit).map((x) => x[2])
 }
 
-/** Historique de prix d'une carte : séries USD (Rarebox) et EUR (archive Cardmarket). */
-export async function historyOf(card) {
-	const setId = db.sets[card.s].id.replace(/[^\w.-]/g, '_')
-	const [usd, eur] = await Promise.all([optional(`history/${setId}.json`), optional(`eur-history/${setId}.json`)])
-	const decode = (enc) => {
-		if (!enc) return []
-		let d = 0
-		return enc.d.map((dd, i) => { d += dd; return [d, enc.p[i] / 100] })
-	}
+export async function historyOf(g, card) {
+	const setId = G[g].sets[card.s].id.replace(/[^\w.-]/g, '_')
+	const [usd, eur] = await Promise.all([optional(`${g}/history/${setId}.json`), optional(`${g}/eur-history/${setId}.json`)])
+	const decode = (enc) => { let d = 0; return enc.d.map((dd, i) => { d += dd; return [d, enc.p[i] / 100] }) }
 	const out = {}
 	for (const [vt, enc] of Object.entries(usd?.c?.[card.l] ?? {})) (out[vt] ??= {}).usd = decode(enc)
 	for (const [vt, enc] of Object.entries(eur?.c?.[card.l] ?? {})) (out[vt] ??= {}).eur = decode(enc)
 	return out
-}
-
-export function findCard(lang, id) {
-	return db.byId[lang]?.get(id) ?? null
 }

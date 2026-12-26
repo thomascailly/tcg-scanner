@@ -46,7 +46,7 @@ jobs:
       - name: Build data
         run: bash scripts/build-all.sh
       - name: Recognition tests
-        run: node scripts/test-ocr-match.mjs build/data/pokemon
+        run: node scripts/test-ocr-match.mjs build/data/pokemon build/data/mtg build/data/yugioh
       - name: Archive today's Cardmarket snapshot
         run: |
           git config user.name "github-actions[bot]"
@@ -64,6 +64,23 @@ jobs:
           rm -rf _site/data
           cp -r build/data _site/data
           du -sh _site
+      - name: Data sample for testing (non-main branches)
+        if: github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-sample
+          retention-days: 3
+          path: |
+            build/data/meta.json
+            build/data/*/sets.json
+            build/data/*/catalog-*.json
+            build/data/*/prices-usd.json
+            build/data/*/eur.json
+            build/data/*/trends.json
+            build/data/pokemon/history/sv03.5.json
+            build/data/mtg/history/dmu.json
+            build/data/yugioh/history/legend-of-blue-eyes-white-dragon.json
+            build/data/yugioh/history/magic-ruler.json
       - uses: actions/upload-pages-artifact@v3
         if: github.ref == 'refs/heads/main'
         with:

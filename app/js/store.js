@@ -40,6 +40,10 @@ async function tx(mode, fn) {
 const reqP = (r) => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error) })
 
 const listeners = new Set()
+function migrate(it) {
+	it.game ??= 'pokemon'
+	if (!it.key.startsWith(it.game + '|')) it.key = it.game + '|' + it.key
+}
 const emit = () => listeners.forEach((f) => f())
 
 export const store = {
@@ -47,10 +51,14 @@ export const store = {
 
 	async binders() {
 		const list = await tx('readonly', (st) => (st ? reqP(st.getAll()) : [...memory.binders.values()]))
+		// Binders saved before Magic and Yu-Gi-Oh were added only held Pokémon cards
+		for (const b of list) b.items.forEach(migrate)
 		return list.sort((a, b) => a.createdAt - b.createdAt)
 	},
 	async binder(id) {
-		return tx('readonly', (st) => (st ? reqP(st.get(id)) : memory.binders.get(id)))
+		const b = await tx('readonly', (st) => (st ? reqP(st.get(id)) : memory.binders.get(id)))
+		if (b) b.items.forEach(migrate)
+		return b
 	},
 	async save(binder) {
 		binder.updatedAt = Date.now()
@@ -65,18 +73,29 @@ export const store = {
 	async create(name) {
 		return this.save({ id: crypto.randomUUID?.() ?? String(Date.now()), name, createdAt: Date.now(), items: [] })
 	},
-	async ensureDefault() {
+	async ensureDefault(name = 'Ma collection') {
 		const list = await this.binders()
-		return list.length ? list : [await this.create('Ma collection')]
+		return list.length ? list : [await this.create(name)]
 	},
 	/** Ajoute une carte (ou augmente la quantité si elle y est déjà avec la même langue, variante et état). */
 	async addItem(binderId, item) {
 		const b = await this.binder(binderId)
-		const key = `${item.lang}|${item.id}|${item.variant}|${item.condition}`
+		item.game ??= 'pokemon'
+		const key = `${item.game}|${item.lang}|${item.id}|${item.variant}|${item.condition}`
 		const found = b.items.find((x) => x.key === key)
 		if (found) found.qty += item.qty
 		else b.items.push({ key, ...item, addedAt: Date.now() })
-		return this.save(b)
+		await this.save(b)
+		return key
+	},
+	/** Removes one copy (used by the scanner's "undo"). */
+	async removeOne(binderId, key) {
+		const b = await this.binder(binderId)
+		const it = b?.items.find((x) => x.key === key)
+		if (!it) return
+		it.qty -= 1
+		if (it.qty <= 0) b.items = b.items.filter((x) => x !== it)
+		await this.save(b)
 	},
 
 	/** Export complet, pour sauvegarder ou changer de téléphone sans compte. */
@@ -89,7 +108,7 @@ export const store = {
 		if (replace) for (const b of await this.binders()) await this.remove(b.id)
 		for (const b of data.binders) {
 			if (!b.id || !Array.isArray(b.items)) continue
-			await this.save({ ...b, items: b.items.filter((i) => i.id && i.lang && i.qty > 0) })
+			await this.save({ ...b, items: b.items.filter((i) => i.id && i.lang && i.qty > 0).map((i) => ({ game: 'pokemon', ...i })) })
 		}
 		return data.binders.length
 	},

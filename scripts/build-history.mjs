@@ -9,6 +9,7 @@
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { despike } from './despike.mjs'
 
 const RB = process.argv[2] ?? '.cache/rarebox'
 const OUT = process.argv[3] ?? 'build/data'
@@ -119,6 +120,7 @@ for (const rg of ['intl', 'ja']) {
 				}
 			}
 			if (!series) continue
+			series = despike(series)
 			if (!any) { st[how]++; any = true }
 			if (!bySet.has(set.id)) bySet.set(set.id, {})
 			const h = bySet.get(set.id)

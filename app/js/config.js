@@ -1,16 +1,14 @@
-// Réglages globaux. Dans l'appli Android (Capacitor), les données ne sont pas embarquées dans l'APK :
-// elles sont téléchargées depuis le site GitHub Pages, puis gardées en cache.
+// Global settings. In the Android app (Capacitor), data is not bundled in the APK:
+// it is downloaded from the GitHub Pages site, then cached.
 const native = !!window.Capacitor?.isNativePlatform?.()
+const REMOTE = 'https://thomascailly.github.io/tcg-scanner/data/'
 
 export const CONFIG = {
-	appName: 'Classeur TCG',
-	// À remplacer par l'adresse GitHub Pages du dépôt une fois en ligne
-	remoteData: 'https://thomascailly.github.io/tcg-scanner/data/',
-	dataBase: native ? 'https://thomascailly.github.io/tcg-scanner/data/' : './data/',
-	images: 'https://assets.tcgdex.net',
-	adEveryScans: 30,      // une publicité au plus toutes les 30 cartes scannées…
-	adSkipSeconds: 5,      // …que l'on peut passer après 5 secondes (simulation web)
+	remoteData: REMOTE,
+	dataBase: native ? REMOTE : './data/',
+	adEveryScans: 30,      // at most one ad every 30 scanned cards…
+	adSkipSeconds: 5,      // …that can be skipped after 5 seconds (web simulation)
 	premiumPrice: '5,00 €',
-	ocrGzip: true,         // modèle OCR compressé (eng.traineddata.gz)
+	ocrGzip: true,         // compressed OCR model (eng.traineddata.gz)
 	native,
 }

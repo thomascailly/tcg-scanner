@@ -1,261 +1,318 @@
 import { CONFIG } from './config.js'
+import { t, uiLang, setUiLang, UI_LANGS } from './i18n.js'
+import { GAMES, GAME_IDS } from './games.js'
 import {
-	db, loadCore, loadCatalog, searchCards, imageUrl, imgFallback, setName, priceOf, defaultVariant, variantsOf,
-	trendOf, trendLabel, REASONS, VARIANT_LABEL, fmtEur, fmtUsd, fmtDay, pct, historyOf, findCard,
+	meta, loadMeta, loadGame, loadCatalog, game as G, findCard, setName, imageUrls, placeholder,
+	priceOf, defaultVariant, variantsOf, variantLabel, trendOf, trendLabel, searchCards, historyOf,
+	fmtEur, fmtUsd, fmtDay, fmtDate, pct, signedEur,
 } from './data.js'
 import { store, settings } from './store.js'
 import { ads } from './ads.js'
 import { drawChart } from './chart.js'
-import { buildScanIndex } from './ocr-match.js'
-import { startCamera, stopCamera, setTorch, cropToGuide, cropPhoto, readCard, getOcr } from './scan.js'
+import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 
 {
 	const $ = (s, r = document) => r.querySelector(s)
 	const $$ = (s, r = document) => [...r.querySelectorAll(s)]
 	const view = $('#view')
 	const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
-	const LANGS = { fr: 'Français', en: 'Anglais', ja: 'Japonais' }
-	const CONDITIONS = [['NM', 'Near Mint'], ['EX', 'Excellent'], ['GD', 'Good'], ['LP', 'Light Played'], ['PL', 'Played'], ['PO', 'Poor']]
+	const CONDITIONS = ['NM', 'EX', 'GD', 'LP', 'PL', 'PO']
 
 	const state = {
-		lang: settings.get('lang', 'fr'),
+		game: settings.get('game', 'pokemon'),
 		query: '',
-		session: [],          // cartes de la session de scan en cours
-		stream: null,
-		scanIndex: null,
+		scanner: null,
+		session: [],
+		indexes: {},
 		cleanup: null,
 	}
+	const cardLang = (g = state.game) => {
+		const l = settings.get('lang.' + g, null)
+		return GAMES[g].langs.includes(l) ? l : (GAMES[g].langs.includes(uiLang()) ? uiLang() : GAMES[g].langs[0])
+	}
+	const setCardLang = (l, g = state.game) => settings.set('lang.' + g, l)
 
-	// ---------- utilitaires d'interface ----------
+	// ---------- small UI helpers ----------
 	let toastTimer
 	function toast(msg) {
-		const t = $('#toast'); t.textContent = msg; t.classList.add('show')
-		clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600)
+		const el = $('#toast'); el.textContent = msg; el.classList.add('show')
+		clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2600)
 	}
-	function bytes(n) { return n > 1e6 ? (n / 1e6).toFixed(1) + ' Mo' : Math.round(n / 1e3) + ' ko' }
-	function setLang(lang) {
-		state.lang = lang; settings.set('lang', lang)
-		$$('.langs button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === lang)))
-	}
-	function thumb(card, lang, size = 'low', cls = 'thumb') {
-		return `<img class="${cls}" loading="lazy" alt="" src="${esc(imageUrl(card, lang, size))}" data-fb>`
-	}
-	// Remplacement des images manquantes (délégué, car les images sont créées dynamiquement)
-	document.addEventListener('error', (e) => { if (e.target.matches?.('img[data-fb]')) imgFallback(e.target) }, true)
+	const bytes = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' kB')
 
-	function riskBadge(cardId, variant) {
-		const l = trendLabel(trendOf(cardId, variant))
-		return l && l.cls ? `<span class="risk ${l.cls}">${esc(l.text)}</span>` : ''
+	/** <img> with a chain of sources, then a drawn placeholder. */
+	function img(g, card, lang, size = 'low', cls = 'thumb') {
+		const urls = imageUrls(g, card, lang, size)
+		const ph = placeholder(g, card)
+		const [first, ...rest] = urls.length ? urls : [ph]
+		return `<img class="${cls}" loading="lazy" alt="" src="${esc(first)}" data-fb="${esc(rest.join('|'))}" data-ph="${esc(ph)}">`
 	}
-	function cardRow(card, lang, { variant, qty, href, extra = '' } = {}) {
-		const s = db.sets[card.s]
-		const v = variant ?? defaultVariant(card)
-		const p = priceOf(card.i, v)
-		return `<li><a class="item" href="${href ?? `#/card/${lang}/${encodeURIComponent(card.i)}`}">
-			${thumb(card, lang)}
-			<div><b>${esc(card.n)}</b>
-				<div class="sub"><span class="flag">${lang.toUpperCase()}</span> ${esc(setName(s, lang))} · ${esc(card.l)}${s.t ? '/' + s.t : ''}${variant ? ' · ' + esc(VARIANT_LABEL[variant] ?? variant) : ''}</div>${extra}</div>
-			<div class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${fmtEur(p.value != null ? p.value * (qty ?? 1) : null)}${p.source ? `<small>${p.source}</small>` : ''}${riskBadge(card.i, v)}</div>
+	document.addEventListener('error', (e) => {
+		const el = e.target
+		if (!(el instanceof HTMLImageElement) || !el.dataset.ph) return
+		const rest = (el.dataset.fb ?? '').split('|').filter(Boolean)
+		if (rest.length) { el.dataset.fb = rest.slice(1).join('|'); el.src = rest[0] }
+		else if (el.src !== el.dataset.ph) { el.src = el.dataset.ph; el.dataset.ph = '' }
+	}, true)
+
+	const langChip = (l) => t('lang.short.' + l)
+	function riskBadge(g, id, v) {
+		const l = trendLabel(trendOf(g, id, v))
+		return l?.cls ? `<span class="risk ${l.cls}">${esc(l.text)}</span>` : ''
+	}
+	function row(g, card, lang, { variant, qty, extra = '', href } = {}) {
+		const s = G(g).sets[card.s]
+		const v = variant ?? defaultVariant(g, card)
+		const p = priceOf(g, card.i, v)
+		const value = p.value != null ? p.value * (qty ?? 1) : null
+		return `<li><a class="row" href="${href ?? `#/card/${g}/${lang}/${encodeURIComponent(card.i)}`}">
+			${img(g, card, lang)}
+			<span class="main"><b>${esc(card.n)}</b>
+				<span class="sub"><span class="flag">${langChip(lang)}</span> ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(card, s))}${variant ? ' · ' + esc(variantLabel(g, variant)) : ''}</span>${extra}</span>
+			<span class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${fmtEur(value)}${riskBadge(g, card.i, v)}</span>
 		</a></li>`
 	}
 
-	// ---------- vues ----------
+	// ---------- header: game switch ----------
+	function renderHeader() {
+		$('#game-btn').innerHTML = `<span>${esc(GAMES[state.game].name)}</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>`
+		$('#game-btn').setAttribute('aria-label', t('game.pick') + ' : ' + GAMES[state.game].name)
+		$$('.tabs [data-tab]').forEach((a) => { a.querySelector('span').textContent = t('tab.' + a.dataset.tab) })
+		document.title = t('app.name')
+		$('.brand b').textContent = t('app.name')
+	}
+	$('#game-btn').addEventListener('click', () => {
+		openSheet(`<h2>${t('game.pick')}</h2><div class="choices">${GAME_IDS.map((g) => `<button class="choice" data-g="${g}" aria-pressed="${g === state.game}">${esc(GAMES[g].name)}</button>`).join('')}</div>`, (sh) => {
+			$$('[data-g]', sh).forEach((b) => b.addEventListener('click', () => {
+				state.game = b.dataset.g; settings.set('game', state.game); state.query = ''
+				closeSheet(); renderHeader()
+				if (location.hash.startsWith('#/scan')) route(); else location.hash = '#/'
+				if (location.hash === '#/' || location.hash === '') route()
+			}))
+		})
+	})
+
+	function openSheet(html, bind) {
+		const sh = $('#sheet')
+		sh.innerHTML = `<div role="dialog" aria-modal="true">${html}</div>`
+		sh.hidden = false
+		sh.onclick = (e) => { if (e.target === sh) closeSheet() }
+		bind?.(sh)
+		sh.querySelector('button, select, input')?.focus()
+	}
+	function closeSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = '' }
+
+	function langChips(onChange) {
+		const g = GAMES[state.game]
+		return `<div class="seg" role="group" aria-label="${t('cards.lang')}"><span class="seg-label">${t('cards.lang')}</span>${g.langs.map((l) =>
+			`<button data-cl="${l}" aria-pressed="${l === cardLang()}">${langChip(l)}</button>`).join('')}</div>`
+	}
+	function bindLangChips(root, onChange) {
+		$$('[data-cl]', root).forEach((b) => b.addEventListener('click', () => {
+			setCardLang(b.dataset.cl)
+			$$('[data-cl]', root).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+			onChange?.(b.dataset.cl)
+		}))
+	}
+
+	// ---------- search / home ----------
 	async function viewSearch() {
-		await loadCatalog(state.lang, (n) => { const m = $('#boot-msg'); if (m) m.textContent = `Catalogue ${LANGS[state.lang].toLowerCase()} : ${bytes(n)} reçus` })
-		const cards = db.catalogs[state.lang]
+		const g = state.game, lang = cardLang()
+		view.innerHTML = `<p class="loading-line">${t('loading')}</p>`
+		await loadCatalog(g, lang, (n) => { const el = $('.loading-line'); if (el) el.textContent = t('loading.catalog', { game: GAMES[g].name, size: bytes(n) }) })
+		const cards = G(g).catalogs[lang]
 		view.innerHTML = `
-			<section class="hero">
-				<h1>Retrouve n'importe quelle carte</h1>
-				<p>${cards.length.toLocaleString('fr-FR')} cartes en ${LANGS[state.lang].toLowerCase()}, avec leur cote et leur tendance.</p>
-				<label class="searchbox"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
-				<input id="q" type="search" placeholder="Nom, extension ou numéro (ex. 6/165)" autocomplete="off" value="${esc(state.query)}" aria-label="Rechercher une carte"></label>
-			</section>
+			<div class="searchbar">
+				<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+				<input id="q" type="search" autocomplete="off" placeholder="${esc(t(g === 'yugioh' ? 'search.placeholder.yugioh' : 'search.placeholder'))}" value="${esc(state.query)}" aria-label="${esc(t('search.placeholder'))}"></label>
+				<div class="searchmeta">${langChips()}<span class="muted small">${t('search.count', { n: cards.length.toLocaleString(document.documentElement.lang === 'en' ? 'en-GB' : 'fr-FR'), lang: t('lang.' + lang).toLowerCase() })}</span></div>
+			</div>
 			<div id="results"></div>`
+		bindLangChips(view, () => viewSearch())
 		const q = $('#q')
-		const render = () => {
+		const render = async () => {
 			state.query = q.value
 			const box = $('#results')
-			if (!q.value.trim()) { box.innerHTML = homeLists(); return }
-			const res = searchCards(state.lang, q.value)
+			if (!q.value.trim()) { box.innerHTML = await homeHtml(); return }
+			const res = searchCards(g, lang, q.value)
 			box.innerHTML = res.length
-				? `<p class="muted small">${res.length === 60 ? '60 premiers résultats' : res.length + ' résultat' + (res.length > 1 ? 's' : '')}</p><ul class="list">${res.map((c) => cardRow(c, state.lang)).join('')}</ul>`
-				: `<p class="empty">Aucune carte trouvée. Essaie un autre nom ou change de langue en haut.</p>`
+				? `<p class="muted small">${res.length === 60 ? t('search.first') : t('search.results', { n: res.length })}</p><ul class="rows">${res.map((c) => row(g, c, lang)).join('')}</ul>`
+				: `<p class="empty">${t('search.none')}</p>`
 		}
-		let t; q.addEventListener('input', () => { clearTimeout(t); t = setTimeout(render, 120) })
-		render()
-		if (!state.query) q.focus({ preventScroll: true })
+		let tm; q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(render, 120) })
+		await render()
 	}
 
-	function homeLists() {
-		const cards = db.catalogs[state.lang]
+	async function homeHtml() {
+		const g = state.game, lang = cardLang()
+		let html = ''
+		const binders = await store.binders()
+		const items = binders.flatMap((b) => b.items.map((it) => ({ ...it, binder: b.id })))
+		if (items.length) {
+			const st = await statsOf(items)
+			html += `<section class="summary"><div><span class="muted small">${t('home.collection')}</span><b>${fmtEur(st.value)}</b></div>
+				<span class="${st.change >= 0 ? 'up' : 'down'}">${t('home.change4w', { v: signedEur(st.change) })}</span></section>`
+			const recent = items.filter((it) => it.game === g).sort((a, b) => b.addedAt - a.addedAt).slice(0, 5)
+			const rows = []
+			for (const it of recent) { await loadCatalog(it.game, it.lang); const c = findCard(it.game, it.lang, it.id); if (c) rows.push(row(it.game, c, it.lang, { variant: it.variant })) }
+			if (rows.length) html += `<h2>${t('home.recent')}</h2><ul class="rows">${rows.join('')}</ul>`
+		} else {
+			html += `<p class="empty">${t('home.empty')} <a href="#/scan">${t('tab.scan')}</a></p>`
+		}
 		const scored = []
-		for (const c of cards) {
-			const v = defaultVariant(c); const t = trendOf(c.i, v); const p = priceOf(c.i, v).value
-			if (t && p >= 20) scored.push([c, v, t, p])
+		for (const c of G(g).catalogs[lang]) {
+			const v = defaultVariant(g, c); const tr = trendOf(g, c.i, v)
+			if (!tr) continue
+			const p = priceOf(g, c.i, v).value
+			if (p >= 20) scored.push([c, tr, p])
 		}
-		const risky = [...scored].sort((a, b) => b[2].down - a[2].down).slice(0, 6)
-		const rising = [...scored].sort((a, b) => b[2].up - a[2].up).slice(0, 6)
-		const pricey = [...scored].sort((a, b) => b[3] - a[3]).slice(0, 6)
-		const block = (title, list, kind) => list.length ? `<h2>${title}</h2><ul class="list">${list.map(([c, v, t]) =>
-			cardRow(c, state.lang, { extra: `<div class="sub" style="white-space:normal">${kind === 'down' ? `Baisse > 10 % en 30 j : <b style="display:inline;color:var(--down)">${pct(t.down)}</b>` : kind === 'up' ? `Hausse > 10 % en 30 j : <b style="display:inline;color:var(--up)">${pct(t.up)}</b>` : ''}</div>` })).join('')}</ul>` : ''
-		return `
-			<div class="quick">
-				<a href="#/scan"><b>Scanner</b><span class="muted small">Cadre une carte, elle est reconnue et cotée</span></a>
-				<a href="#/binders"><b>Classeurs</b><span class="muted small">Range ta collection et suis sa valeur</span></a>
-			</div>
-			${block('Risque de décote le plus élevé (cartes à plus de 20 €)', risky, 'down')}
-			${block('Hausse la plus probable', rising, 'up')}
-			${block('Les plus chères', pricey, '')}
-			<p class="muted small">Prix : Cardmarket quand il est disponible, sinon TCGplayer converti au taux BCE du ${esc(db.meta.rateDate ?? '')}.</p>`
+		const list = (title, arr, fmt) => arr.length ? `<h2>${title}</h2><p class="muted small h2sub">${t('home.risk.sub')}</p><ul class="rows">${arr.map(([c, tr]) => row(g, c, lang, { extra: fmt ? `<span class="sub">${fmt(tr)}</span>` : '' })).join('')}</ul>` : ''
+		html += list(t('home.risk'), [...scored].sort((a, b) => b[1].down - a[1].down).slice(0, 6), (tr) => t('down30', { p: pct(tr.down) }))
+		html += list(t('home.rise'), [...scored].sort((a, b) => b[1].up - a[1].up).slice(0, 6), (tr) => t('up30', { p: pct(tr.up) }))
+		html += `<p class="muted small">${t('home.priceNote', { date: meta.rateDate })}</p>`
+		return html
 	}
 
-	async function viewCard(lang, id) {
-		await loadCatalog(lang)
-		const card = findCard(lang, id)
-		if (!card) { view.innerHTML = `<p class="empty">Carte introuvable.</p>`; return }
-		const s = db.sets[card.s]
+	// ---------- card page ----------
+	async function viewCard(g, lang, id) {
+		if (!GAMES[g]) return viewSearch()
+		await loadCatalog(g, lang)
+		const card = findCard(g, lang, id)
+		if (!card) { view.innerHTML = `<p class="empty">${t('card.notFound')}</p>`; return }
+		const s = G(g).sets[card.s]
 		const variants = variantsOf(card)
-		let variant = defaultVariant(card)
-		// Noms dans les autres langues déjà chargées
-		const otherLang = s.rg === 'ja' ? null : lang === 'fr' ? 'en' : 'fr'
+		let variant = defaultVariant(g, card)
+		const other = g === 'pokemon' && s.rg === 'ja' ? null : GAMES[g].langs.find((l) => l !== lang && l !== 'ja')
 		view.innerHTML = `
 			<div class="card-head">
-				<img class="card-img" alt="${esc(card.n)}" src="${esc(imageUrl(card, lang, 'high'))}" data-fb>
+				${img(g, card, lang, 'high', 'card-img')}
 				<div>
-					<p class="muted small" style="margin:0"><span class="flag">${lang.toUpperCase()}</span> ${esc(setName(s, lang))}</p>
+					<p class="muted small"><span class="flag">${langChip(lang)}</span> ${esc(GAMES[g].name)} · ${esc(setName(s, lang))}</p>
 					<h1>${esc(card.n)}</h1>
-					<p class="muted small" id="othername" style="margin:-8px 0 8px"></p>
+					<p class="muted small" id="othername"></p>
 					<dl class="facts">
-						<dt>Numéro</dt><dd>${esc(card.l)}${s.t ? ' / ' + s.t : ''}${s.ab ? ' · ' + esc(s.ab) : ''}</dd>
-						${card.r ? `<dt>Rareté</dt><dd>${esc(card.r)}</dd>` : ''}
-						${s.d ? `<dt>Sortie</dt><dd>${esc(new Date(s.d).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }))}</dd>` : ''}
-						${card.il ? `<dt>Illustration</dt><dd>${esc(card.il)}</dd>` : ''}
-						${card.rm ? `<dt>Régulation</dt><dd>${esc(card.rm)}</dd>` : ''}
+						<dt>${t(g === 'yugioh' ? 'card.code' : 'card.number')}</dt><dd>${esc(GAMES[g].numberLabel(card, s))}</dd>
+						${card.r ? `<dt>${t('card.rarity')}</dt><dd>${esc(card.r)}</dd>` : ''}
+						${s.d ? `<dt>${t('card.release')}</dt><dd>${esc(fmtDate(s.d))}</dd>` : ''}
+						${card.il ? `<dt>${t('card.artist')}</dt><dd>${esc(card.il)}</dd>` : ''}
+						${card.rm ? `<dt>${t('card.regulation')}</dt><dd>${esc(card.rm)}</dd>` : ''}
 					</dl>
 				</div>
 			</div>
-			${variants.length > 1 ? `<div class="row" style="margin-top:14px" role="group" aria-label="Variante">${variants.map((v) => `<button class="chip" data-v="${esc(v)}">${esc(VARIANT_LABEL[v] ?? v)}</button>`).join('')}</div>` : ''}
+			${variants.length > 1 ? `<div class="seg wrap" role="group" aria-label="${t('card.variant')}">${variants.map((v) => `<button data-v="${esc(v)}">${esc(variantLabel(g, v))}</button>`).join('')}</div>` : ''}
 			<div id="pricebox"></div>
-			<h2>Historique</h2>
-			<div class="ranges" role="group" aria-label="Période">${[['3 mois', 91], ['6 mois', 182], ['1 an', 365], ['Tout', 99999]].map(([l, d], i) => `<button class="chip" data-r="${d}" aria-pressed="${i === 2}">${l}</button>`).join('')}</div>
-			<div class="panel"><svg class="chart" id="chart" role="img" aria-label="Historique du prix"></svg><p class="muted small" id="chart-note" style="margin:6px 0 0"></p></div>
-			<div class="sticky-add"><button class="btn accent block" id="add">Ajouter au classeur</button></div>`
-		let range = 365
-		let hist = {}
+			<h2>${t('card.history')}</h2>
+			<div class="seg" role="group">${[['3m', 91], ['6m', 182], ['1y', 365], ['all', 99999]].map(([k, d]) => `<button data-r="${d}" aria-pressed="${d === 365}">${t('card.range.' + k)}</button>`).join('')}</div>
+			<figure class="chartbox"><svg class="chart" id="chart" role="img" aria-label="${t('card.history')}"></svg><figcaption class="muted small" id="chart-note"></figcaption></figure>
+			<div class="sticky-add"><button class="btn primary block" id="add">${t('card.add')}</button></div>`
+		let range = 365, hist = {}
 		const renderPrice = () => {
 			$$('[data-v]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === variant)))
-			const p = priceOf(card.i, variant), t = trendOf(card.i, variant), l = trendLabel(t)
-			const m = db.trendMeta
+			const p = priceOf(g, card.i, variant), tr = trendOf(g, card.i, variant), l = trendLabel(tr)
+			const m = G(g).trendMeta?.metrics
 			$('#pricebox').innerHTML = `
-				<h2>Cote</h2>
-				<div class="prices">
-					<div class="panel"><span class="muted small">Valeur estimée</span><div class="bigprice">${fmtEur(p.value)}</div>
-						<p class="muted">${p.source === 'Cardmarket' ? 'Tendance Cardmarket' : p.source === 'TCGplayer' ? 'Prix TCGplayer converti' : 'Pas de prix connu'}</p></div>
-					${p.cm ? `<div class="panel"><span class="muted small">Cardmarket (Europe)</span><p>Tendance <b>${fmtEur(p.cm.trend)}</b></p><p>Moyenne 7 j ${fmtEur(p.cm.avg7)} · 30 j ${fmtEur(p.cm.avg30)}</p><p>Dès ${fmtEur(p.cm.low)}</p></div>` : ''}
-					${p.usd != null ? `<div class="panel"><span class="muted small">TCGplayer (États-Unis)</span><p>Marché <b>${fmtUsd(p.usd)}</b> ≈ ${fmtEur(p.usdAsEur)}</p><p class="muted">Relevé du ${fmtDay(p.usdDay)}</p></div>` : ''}
-				</div>
-				<h2>Tendance sur 30 jours</h2>
-				${t ? `<div class="panel">
-					<p style="margin:0 0 8px;font-weight:700" class="${l.cls}">${esc(l.text)}</p>
-					<div class="trend">
-						<div><span class="small">Baisse de plus de 10 %</span><div class="gauge"><i style="width:${Math.min(100, t.down * 100 / 0.4)}%;background:var(--down)"></i></div><b>${pct(t.down)}</b> <span class="muted small">(moyenne ${pct(m?.metrics?.down?.base_rate_test)})</span></div>
-						<div><span class="small">Hausse de plus de 10 %</span><div class="gauge"><i style="width:${Math.min(100, t.up * 100 / 0.6)}%;background:var(--up)"></i></div><b>${pct(t.up)}</b> <span class="muted small">(moyenne ${pct(m?.metrics?.up?.base_rate_test)})</span></div>
+				<section class="value">
+					<div><span class="muted small">${t('card.value')}</span><b class="bigprice">${fmtEur(p.value)}</b>
+						<span class="muted small">${t(p.source === 'cm' ? 'card.source.cm' : p.source === 'tcg' ? 'card.source.tcg' : 'card.source.none')}</span></div>
+					<dl class="facts">
+						${p.cm && !p.cm.all ? `<dt>Cardmarket</dt><dd>${t('card.cm.trend', { v: fmtEur(p.cm.trend) })}${p.cm.avg30 != null ? ' · ' + t('card.cm.avg', { a7: fmtEur(p.cm.avg7), a30: fmtEur(p.cm.avg30) }) : ''}${p.cm.low != null ? ' · ' + t('card.cm.low', { v: fmtEur(p.cm.low) }) : ''}</dd>` : ''}
+						${p.cm?.all ? `<dt>Cardmarket</dt><dd>${t('card.cm.all', { v: fmtEur(p.cm.trend) })}</dd>` : ''}
+						${p.usd != null ? `<dt>TCGplayer</dt><dd>${t('card.tcg.market', { usd: fmtUsd(p.usd), eur: fmtEur(p.usdAsEur) })} · ${t('card.tcg.date', { date: fmtDay(p.usdDay) })}</dd>` : ''}
+					</dl>
+				</section>
+				<h2>${t('card.trend')}</h2>
+				${tr ? `<section class="trend">
+					<p class="trend-label ${l.cls}">${esc(l.text)}</p>
+					<div class="bars">
+						<div><span class="small">${t('card.trend.down')}</span><span class="bar"><i style="width:${Math.min(100, tr.down * 250)}%" class="down-bg"></i></span><b>${pct(tr.down)}</b><span class="muted small">${t('card.trend.avg', { p: pct(m?.down?.base_rate_test) })}</span></div>
+						<div><span class="small">${t('card.trend.up')}</span><span class="bar"><i style="width:${Math.min(100, tr.up * 170)}%" class="up-bg"></i></span><b>${pct(tr.up)}</b><span class="muted small">${t('card.trend.avg', { p: pct(m?.up?.base_rate_test) })}</span></div>
 					</div>
-					${t.reasons.length ? `<ul class="reasons">${t.reasons.map((r) => `<li>${esc(REASONS[r] ?? r)}</li>`).join('')}</ul>` : ''}
-					<details style="margin-top:10px"><summary class="small">Fiabilité du modèle</summary><p class="small muted">Testé sur toute l'année 2026 sans l'avoir vue à l'entraînement : parmi les 10 % de cartes jugées les plus à risque, ${pct(m?.metrics?.down?.top_decile_observed_rate)} ont réellement perdu plus de 10 % en 4 semaines, contre ${pct(m?.metrics?.down?.base_rate_test)} en moyenne. Indication statistique, pas un conseil d'investissement.</p></details>
-				</div>` : `<p class="muted">Pas assez d'historique (ou carte à moins de 1 $) pour estimer une tendance.</p>`}`
+					${tr.reasons.length ? `<ul class="reasons">${tr.reasons.map((r) => `<li>${esc(t('reason.' + r))}</li>`).join('')}</ul>` : ''}
+					<details><summary class="small">${t('card.trend.reliability')}</summary><p class="small muted">${t('card.trend.reliabilityText', { top: pct(m?.down?.top_decile_observed_rate), base: pct(m?.down?.base_rate_test) })}</p></details>
+				</section>` : `<p class="muted">${t('card.trend.none')}</p>`}`
 		}
 		const renderChart = () => {
 			const h = hist[variant] ?? Object.values(hist)[0] ?? {}
 			const useEur = (h.eur?.length ?? 0) >= 8
 			const series = useEur ? h.eur : (h.usd ?? [])
 			const last = series.length ? series[series.length - 1][0] : 0
-			let vis = series.filter((p) => p[0] >= last - range)
-			// Point d'ancrage au début de la période pour une courbe continue
-			const before = series.filter((p) => p[0] < last - range).pop()
+			let vis = series.filter((x) => x[0] >= last - range)
+			const before = series.filter((x) => x[0] < last - range).pop()
 			if (before && range < 99999) vis = [[last - range, before[1]], ...vis]
-			drawChart($('#chart'), vis, { currency: useEur ? 'EUR' : 'USD', fmt: (x) => (useEur ? fmtEur(x) : fmtUsd(x)).replace(/\s/g, '\u202f') })
-			$('#chart-note').textContent = series.length
-				? `${useEur ? 'Tendance Cardmarket en euros' : 'Prix de marché TCGplayer en dollars'} · ${vis.length} relevés · source : ${useEur ? 'archive Cardmarket du projet' : 'Rarebox Price History (TCGplayer via TCGCSV)'}`
-				: "Pas d'historique pour cette carte."
+			drawChart($('#chart'), vis, { empty: t('card.chart.empty'), fmt: (x) => (useEur ? fmtEur(x) : fmtUsd(x)).replace(/\s/g, '\u202f') })
+			$('#chart-note').textContent = series.length ? `${t(useEur ? 'card.chart.eur' : 'card.chart.usd')} · ${t('card.chart.points', { n: vis.length })}` : t('card.chart.none')
 		}
 		$$('[data-v]').forEach((b) => b.addEventListener('click', () => { variant = b.dataset.v; renderPrice(); renderChart() }))
 		$$('[data-r]').forEach((b) => b.addEventListener('click', () => { range = Number(b.dataset.r); $$('[data-r]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); renderChart() }))
-		$('#add').addEventListener('click', () => addSheet(card, lang, variant))
+		$('#add').addEventListener('click', () => addSheet(g, card, lang, variant))
 		renderPrice()
-		// Nom dans l'autre langue (catalogue chargé en arrière-plan)
-		if (otherLang) loadCatalog(otherLang).then(() => {
-			const n = findCard(otherLang, card.i)?.n
-			const el = $('#othername'); if (el && n && n !== card.n) el.textContent = `${otherLang.toUpperCase()} : ${n}`
+		if (other) loadCatalog(g, other).then(() => {
+			const n = findCard(g, other, card.i)?.n
+			const el = $('#othername'); if (el && n && n !== card.n) el.textContent = t('card.otherName', { lang: langChip(other), name: n })
 		}).catch(() => {})
-		hist = await historyOf(card)
+		hist = await historyOf(g, card)
 		renderChart()
 		const ro = new ResizeObserver(() => renderChart()); ro.observe($('#chart'))
 		state.cleanup = () => ro.disconnect()
 	}
 
-	async function addSheet(card, lang, variant, qty = 1) {
-		const binders = await store.ensureDefault()
+	async function addSheet(g, card, lang, variant, qty = 1) {
+		const binders = await store.ensureDefault(t('binders.default'))
 		const last = settings.get('lastBinder', binders[0].id)
-		const sheet = $('#sheet')
-		const variants = variantsOf(card)
-		sheet.innerHTML = `<div role="dialog" aria-modal="true" aria-labelledby="sh-t">
-			<h2 id="sh-t" style="margin-top:0">Ajouter ${esc(card.n)}</h2>
-			<label for="sh-b">Classeur</label>
-			<select id="sh-b">${binders.map((b) => `<option value="${esc(b.id)}" ${b.id === last ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}<option value="__new">+ Nouveau classeur…</option></select>
-			<input id="sh-new" type="text" placeholder="Nom du nouveau classeur" hidden style="margin-top:8px">
-			<label>Variante</label>
-			<div class="row" id="sh-v">${variants.map((v) => `<button class="chip" data-v="${esc(v)}" aria-pressed="${v === variant}">${esc(VARIANT_LABEL[v] ?? v)}</button>`).join('')}</div>
-			<label for="sh-c">État</label>
-			<select id="sh-c">${CONDITIONS.map(([k, l]) => `<option value="${k}">${k} — ${l}</option>`).join('')}</select>
-			<label>Quantité</label>
-			<div class="stepper"><button id="sh-m" aria-label="Moins">−</button><span id="sh-q">${qty}</span><button id="sh-p" aria-label="Plus">+</button></div>
-			<div class="row" style="margin-top:20px"><button class="btn" id="sh-x">Annuler</button><button class="btn primary" id="sh-ok" style="flex:1">Ajouter</button></div>
-		</div>`
-		sheet.hidden = false
 		let v = variant
-		$$('#sh-v [data-v]').forEach((b) => b.addEventListener('click', () => { v = b.dataset.v; $$('#sh-v [data-v]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))) }))
-		$('#sh-b').addEventListener('change', (e) => { $('#sh-new').hidden = e.target.value !== '__new'; if (!$('#sh-new').hidden) $('#sh-new').focus() })
-		$('#sh-m').onclick = () => { qty = Math.max(1, qty - 1); $('#sh-q').textContent = qty }
-		$('#sh-p').onclick = () => { qty++; $('#sh-q').textContent = qty }
-		const close = () => { sheet.hidden = true; sheet.innerHTML = '' }
-		$('#sh-x').onclick = close
-		sheet.onclick = (e) => { if (e.target === sheet) close() }
-		$('#sh-ok').onclick = async () => {
-			let bid = $('#sh-b').value
-			if (bid === '__new') bid = (await store.create($('#sh-new').value.trim() || 'Nouveau classeur')).id
-			await store.addItem(bid, { id: card.i, lang, variant: v, condition: $('#sh-c').value, qty })
-			settings.set('lastBinder', bid)
-			close(); toast(`${card.n} ajoutée`)
-		}
+		openSheet(`
+			<h2>${t('add.title', { name: esc(card.n) })}</h2>
+			<label for="sh-b">${t('add.binder')}</label>
+			<select id="sh-b">${binders.map((b) => `<option value="${esc(b.id)}" ${b.id === last ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}<option value="__new">${t('add.newBinder')}</option></select>
+			<input id="sh-new" type="text" placeholder="${t('add.newName')}" hidden>
+			${variantsOf(card).length > 1 ? `<label>${t('card.variant')}</label><div class="seg wrap" id="sh-v">${variantsOf(card).map((x) => `<button data-v="${esc(x)}" aria-pressed="${x === v}">${esc(variantLabel(g, x))}</button>`).join('')}</div>` : ''}
+			<label for="sh-c">${t('add.condition')}</label>
+			<select id="sh-c">${CONDITIONS.map((k) => `<option value="${k}">${k} · ${t('cond.' + k)}</option>`).join('')}</select>
+			<label>${t('add.qty')}</label>
+			<div class="stepper"><button id="sh-m" aria-label="${t('qty.less')}">−</button><span id="sh-q">${qty}</span><button id="sh-p" aria-label="${t('qty.more')}">+</button></div>
+			<div class="actions"><button class="btn" id="sh-x">${t('add.cancel')}</button><button class="btn primary" id="sh-ok">${t('add.ok')}</button></div>`, (sh) => {
+			$$('#sh-v [data-v]', sh).forEach((b) => b.addEventListener('click', () => { v = b.dataset.v; $$('#sh-v [data-v]', sh).forEach((x) => x.setAttribute('aria-pressed', String(x === b))) }))
+			$('#sh-b').addEventListener('change', (e) => { $('#sh-new').hidden = e.target.value !== '__new'; if (!$('#sh-new').hidden) $('#sh-new').focus() })
+			$('#sh-m').onclick = () => { qty = Math.max(1, qty - 1); $('#sh-q').textContent = qty }
+			$('#sh-p').onclick = () => { qty++; $('#sh-q').textContent = qty }
+			$('#sh-x').onclick = closeSheet
+			$('#sh-ok').onclick = async () => {
+				let bid = $('#sh-b').value
+				if (bid === '__new') bid = (await store.create($('#sh-new').value.trim() || t('binders.new'))).id
+				await store.addItem(bid, { game: g, id: card.i, lang, variant: v, condition: $('#sh-c').value, qty })
+				settings.set('lastBinder', bid)
+				closeSheet(); toast(t('add.done', { name: card.n }))
+			}
+		})
 	}
 
-	async function binderStats(b) {
+	// ---------- binders ----------
+	async function statsOf(items) {
 		let value = 0, prev = 0, count = 0, priced = 0
-		for (const it of b.items) {
-			await loadCatalog(it.lang)
+		for (const it of items) {
+			await loadGame(it.game)
 			count += it.qty
-			const p = priceOf(it.id, it.variant).value
+			const p = priceOf(it.game, it.id, it.variant).value
 			if (p == null) continue
 			priced += it.qty
 			value += p * it.qty
-			const t = trendOf(it.id, it.variant)
-			prev += (t ? p / Math.exp(t.r4w) : p) * it.qty
+			const tr = trendOf(it.game, it.id, it.variant)
+			prev += (tr ? p / Math.exp(tr.r4w) : p) * it.qty
 		}
 		return { value, change: value - prev, count, priced }
 	}
 
 	async function viewBinders() {
-		const binders = await store.ensureDefault()
-		const stats = await Promise.all(binders.map(binderStats))
+		const binders = await store.ensureDefault(t('binders.default'))
+		const stats = await Promise.all(binders.map((b) => statsOf(b.items)))
 		const total = stats.reduce((a, s) => a + s.value, 0)
 		view.innerHTML = `
-			<h1>Mes classeurs</h1>
-			<div class="kpis"><div><b>${fmtEur(total)}</b><span>Valeur totale</span></div><div><b>${stats.reduce((a, s) => a + s.count, 0)}</b><span>Cartes</span></div><div><b>${binders.length}</b><span>Classeurs</span></div></div>
-			<ul class="list">${binders.map((b, i) => `<li><a class="item" href="#/binder/${encodeURIComponent(b.id)}" style="grid-template-columns:minmax(0,1fr) auto">
-				<div><b>${esc(b.name)}</b><div class="sub">${stats[i].count} carte${stats[i].count > 1 ? 's' : ''}${stats[i].priced < stats[i].count ? ` · ${stats[i].count - stats[i].priced} sans prix` : ''}</div></div>
-				<div class="price">${fmtEur(stats[i].value)}<small style="color:${stats[i].change >= 0 ? 'var(--up)' : 'var(--down)'}">${stats[i].change >= 0 ? '+' : ''}${fmtEur(stats[i].change)} sur 4 sem.</small></div></a></li>`).join('')}</ul>
-			<form id="nb" class="row"><input id="nb-name" type="text" placeholder="Nom du classeur (ex. Classeur 151)" style="flex:1" aria-label="Nom du nouveau classeur"><button class="btn primary">Créer</button></form>`
+			<h1>${t('binders.title')}</h1>
+			<dl class="kpis"><div><dt>${t('binders.total')}</dt><dd>${fmtEur(total)}</dd></div><div><dt>${t('binders.cards')}</dt><dd>${stats.reduce((a, s) => a + s.count, 0)}</dd></div><div><dt>${t('binders.count')}</dt><dd>${binders.length}</dd></div></dl>
+			<ul class="rows">${binders.map((b, i) => `<li><a class="row plain" href="#/binder/${encodeURIComponent(b.id)}">
+				<span class="main"><b>${esc(b.name)}</b><span class="sub">${stats[i].count} · ${t('binders.cards').toLowerCase()}${stats[i].priced < stats[i].count ? ' · ' + t('binders.noPrice', { n: stats[i].count - stats[i].priced }) : ''}</span></span>
+				<span class="price">${fmtEur(stats[i].value)}<small class="${stats[i].change >= 0 ? 'up' : 'down'}">${t('binders.change', { v: signedEur(stats[i].change) })}</small></span></a></li>`).join('')}</ul>
+			<form id="nb" class="inline"><input id="nb-name" type="text" placeholder="${t('binders.newPlaceholder')}" aria-label="${t('binders.new')}"><button class="btn primary">${t('binders.create')}</button></form>`
 		$('#nb').addEventListener('submit', async (e) => {
 			e.preventDefault()
 			const name = $('#nb-name').value.trim(); if (!name) return
@@ -266,18 +323,15 @@ import { startCamera, stopCamera, setTorch, cropToGuide, cropPhoto, readCard, ge
 	async function viewBinder(id) {
 		const b = await store.binder(id)
 		if (!b) { location.hash = '#/binders'; return }
-		for (const l of new Set(b.items.map((i) => i.lang))) await loadCatalog(l)
-		const st = await binderStats(b)
+		for (const k of new Set(b.items.map((i) => i.game + '|' + i.lang))) { const [g, l] = k.split('|'); await loadCatalog(g, l) }
+		const st = await statsOf(b.items)
 		let sort = settings.get('binderSort', 'value')
 		const render = () => {
-			const rows = b.items.map((it) => ({ it, card: findCard(it.lang, it.id), p: priceOf(it.id, it.variant).value ?? -1, t: trendOf(it.id, it.variant) }))
-				.filter((r) => r.card)
-			const by = { value: (a, c) => c.p * c.it.qty - a.p * a.it.qty, name: (a, c) => a.card.n.localeCompare(c.card.n), added: (a, c) => c.it.addedAt - a.it.addedAt, risk: (a, c) => (c.t?.down ?? -1) - (a.t?.down ?? -1) }
+			const rows = b.items.map((it) => ({ it, card: findCard(it.game, it.lang, it.id), p: priceOf(it.game, it.id, it.variant).value ?? -1, tr: trendOf(it.game, it.id, it.variant) })).filter((r) => r.card)
+			const by = { value: (a, c) => c.p * c.it.qty - a.p * a.it.qty, name: (a, c) => a.card.n.localeCompare(c.card.n), added: (a, c) => c.it.addedAt - a.it.addedAt, risk: (a, c) => (c.tr?.down ?? -1) - (a.tr?.down ?? -1) }
 			rows.sort(by[sort])
-			$('#items').innerHTML = rows.length ? rows.map(({ it, card }) => `<div style="position:relative">${cardRow(card, it.lang, { variant: it.variant, qty: it.qty, extra: `<div class="sub">${esc(it.condition)}</div>` })}
-				<div class="row" style="justify-content:flex-end;margin:4px 0 6px">
-					<div class="stepper"><button data-dec="${esc(it.key)}" aria-label="Retirer un exemplaire">−</button><span>${it.qty}</span><button data-inc="${esc(it.key)}" aria-label="Ajouter un exemplaire">+</button></div>
-				</div></div>`).join('') : `<p class="empty">Classeur vide. Scanne des cartes ou ajoute-les depuis la recherche.</p>`
+			$('#items').innerHTML = rows.length ? rows.map(({ it, card }) => `${row(it.game, card, it.lang, { variant: it.variant, qty: it.qty, extra: `<span class="sub">${esc(GAMES[it.game].name)} · ${esc(it.condition)}</span>` })}
+				<li class="qty"><span class="stepper small"><button data-dec="${esc(it.key)}" aria-label="${t('qty.less')}">−</button><span>${it.qty}</span><button data-inc="${esc(it.key)}" aria-label="${t('qty.more')}">+</button></span></li>`).join('') : `<li class="empty">${t('binder.empty')}</li>`
 			$$('[data-dec],[data-inc]').forEach((btn) => btn.addEventListener('click', async () => {
 				const key = btn.dataset.dec ?? btn.dataset.inc
 				const it = b.items.find((x) => x.key === key)
@@ -287,211 +341,312 @@ import { startCamera, stopCamera, setTorch, cropToGuide, cropPhoto, readCard, ge
 			}))
 		}
 		view.innerHTML = `
-			<p style="margin:0"><a href="#/binders" class="muted small">‹ Classeurs</a></p>
+			<p class="crumb"><a href="#/binders">‹ ${t('binder.back')}</a></p>
 			<h1>${esc(b.name)}</h1>
-			<div class="kpis"><div><b>${fmtEur(st.value)}</b><span>Valeur</span></div><div><b style="color:${st.change >= 0 ? 'var(--up)' : 'var(--down)'}">${st.change >= 0 ? '+' : ''}${fmtEur(st.change)}</b><span>Sur 4 semaines</span></div><div><b>${st.count}</b><span>Cartes</span></div></div>
-			<div class="row"><label class="small" for="sort">Trier par</label><select id="sort" style="width:auto;min-height:40px">${[['value', 'Valeur'], ['name', 'Nom'], ['added', 'Ajout récent'], ['risk', 'Risque de baisse']].map(([k, l]) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-			<ul class="list" id="items"></ul>
-			<details class="panel" style="margin-top:16px"><summary>Gérer ce classeur</summary>
-				<div class="row" style="margin-top:10px"><input id="rn" type="text" value="${esc(b.name)}" aria-label="Nouveau nom" style="flex:1"><button class="btn" id="rn-ok">Renommer</button></div>
-				<button class="btn danger" id="del" style="margin-top:10px">Supprimer le classeur</button>
+			<dl class="kpis"><div><dt>${t('binder.value')}</dt><dd>${fmtEur(st.value)}</dd></div><div><dt>${t('binder.4w')}</dt><dd class="${st.change >= 0 ? 'up' : 'down'}">${signedEur(st.change)}</dd></div><div><dt>${t('binders.cards')}</dt><dd>${st.count}</dd></div></dl>
+			<div class="inline"><label class="small" for="sort">${t('binder.sort')}</label><select id="sort">${['value', 'name', 'added', 'risk'].map((k) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${t('binder.sort.' + k)}</option>`).join('')}</select></div>
+			<ul class="rows" id="items"></ul>
+			<details class="manage"><summary>${t('binder.manage')}</summary>
+				<div class="inline"><input id="rn" type="text" value="${esc(b.name)}" aria-label="${t('binder.rename')}"><button class="btn" id="rn-ok">${t('binder.rename')}</button></div>
+				<button class="btn danger" id="del">${t('binder.delete')}</button>
 			</details>`
 		$('#sort').addEventListener('change', (e) => { sort = e.target.value; settings.set('binderSort', sort); render() })
-		$('#rn-ok').onclick = async () => { b.name = $('#rn').value.trim() || b.name; await store.save(b); toast('Classeur renommé'); viewBinder(id) }
+		$('#rn-ok').onclick = async () => { b.name = $('#rn').value.trim() || b.name; await store.save(b); toast(t('binder.renamed')); viewBinder(id) }
 		$('#del').onclick = async () => {
 			const btn = $('#del')
-			if (btn.dataset.confirm) { await store.remove(b.id); toast('Classeur supprimé'); location.hash = '#/binders'; return }
-			btn.dataset.confirm = '1'; btn.textContent = `Confirmer la suppression (${b.items.length} lignes)`
+			if (btn.dataset.confirm) { await store.remove(b.id); toast(t('binder.deleted')); location.hash = '#/binders'; return }
+			btn.dataset.confirm = '1'; btn.textContent = t('binder.deleteConfirm', { n: b.items.length })
 		}
 		render()
 	}
 
 	// ---------- scanner ----------
+	async function scanIndex() {
+		const g = state.game, lang = cardLang()
+		const key = g + '|' + lang
+		if (state.indexes[key]) return state.indexes[key]
+		const langs = g === 'pokemon' && lang !== 'ja' ? [lang] : [lang]
+		const cats = {}
+		for (const l of langs) cats[l] = await loadCatalog(g, l)
+		state.indexes = { [key]: GAMES[g].index(G(g).sets, cats) }   // keep only one index in memory
+		return state.indexes[key]
+	}
+
 	async function viewScan() {
+		const g = state.game
+		const mode = settings.get('scanMode', 'check')
+		const binders = await store.ensureDefault(t('binders.default'))
+		let target = settings.get('lastBinder', binders[0].id)
+		if (!binders.some((b) => b.id === target)) target = binders[0].id
 		view.innerHTML = `
-			<h1>Scanner</h1>
+			<div class="scanbar">
+				<div class="seg" role="group" aria-label="${t('scan.mode')}">
+					<button data-mode="auto" aria-pressed="${mode === 'auto'}">${t('scan.mode.auto')}</button>
+					<button data-mode="check" aria-pressed="${mode === 'check'}">${t('scan.mode.check')}</button>
+				</div>
+				${langChips()}
+			</div>
+			<p class="muted small" id="mode-help">${t(mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp')}</p>
 			<div class="cam" id="cam">
 				<video playsinline muted autoplay></video>
 				<div class="guide" id="guide" aria-hidden="true"></div>
-				<span class="status" id="st" hidden></span>
+				<span class="status" id="st">${t('scan.status.start')}</span>
+				<span class="focus-dot" id="fdot" hidden></span>
 			</div>
-			<p class="muted small" style="text-align:center;margin:8px 0 0">Cadre la carte entière dans le gabarit, bien à plat et sans reflet</p>
-			<div class="cam-controls">
-				<button class="btn" id="torch" hidden aria-pressed="false">Lampe</button>
-				<button class="shutter" id="shoot" aria-label="Scanner la carte"></button>
-				<label class="btn" for="photo">Photo</label>
-				<input id="photo" type="file" accept="image/*" capture="environment" hidden>
+			<div class="camtools">
+				<button class="tool" id="lens" hidden>${t('scan.lens')}</button>
+				<label class="tool zoom" id="zoomw" hidden>${t('scan.zoom')} <input id="zoom" type="range" min="1" max="1" step="0.1" value="1"></label>
+				<button class="tool" id="torch" hidden aria-pressed="false">${t('scan.torch')}</button>
+				<label class="tool" for="photo">${t('scan.photo')}</label><input id="photo" type="file" accept="image/*" hidden>
 			</div>
-			<div class="row" style="justify-content:center" role="group" aria-label="Langue de la carte">
-				<span class="small muted">Carte en</span>${Object.entries(LANGS).map(([k, l]) => `<button class="chip" data-sl="${k}" aria-pressed="${k === state.lang}">${l}</button>`).join('')}
-			</div>
-			<div class="session" id="session"></div>`
-		const status = (msg) => { const s = $('#st'); if (!s) return; s.hidden = !msg; s.textContent = msg }
-		$$('[data-sl]').forEach((b) => b.addEventListener('click', () => { setLang(b.dataset.sl); $$('[data-sl]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))) }))
+			<p class="muted small" id="hint">${t('scan.hint')}</p>
+			<div class="inline"><label class="small" for="target">${t('scan.into')}</label><select id="target">${binders.map((b) => `<option value="${esc(b.id)}" ${b.id === target ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
+			<section id="proposal" class="proposal" hidden aria-live="polite"></section>
+			<section id="session"></section>`
+		const st = $('#st')
+		const status = (key) => { st.textContent = t('scan.status.' + key); st.dataset.k = key; if (key === 'blur') $('#hint').textContent = t('scan.focusHint') }
+		$$('[data-mode]').forEach((b) => b.addEventListener('click', () => {
+			settings.set('scanMode', b.dataset.mode)
+			$$('[data-mode]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+			$('#mode-help').textContent = t(b.dataset.mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp')
+		}))
+		bindLangChips(view, () => { state.indexes = {} })
+		$('#target').addEventListener('change', (e) => { target = e.target.value; settings.set('lastBinder', target) })
 		renderSession()
 
-		// Catalogues des trois langues + index de reconnaissance
-		if (!state.scanIndex) {
-			status('Préparation du catalogue…')
-			for (const l of ['fr', 'en', 'ja']) await loadCatalog(l, (n) => status(`Catalogue ${l.toUpperCase()} : ${bytes(n)}`))
-			state.scanIndex = buildScanIndex(db.sets, db.catalogs)
-		}
-		getOcr(status).catch((e) => status(e.message))
-		const video = $('#cam video')
+		const scanner = new Scanner({
+			video: $('#cam video'), container: $('#cam'), guide: $('#guide'),
+			onStatus: status,
+			getIndex: scanIndex,
+			getContext: () => ({ game: state.game, lang: cardLang() }),
+			onResult: (r) => handleResult(r, { scanner, getTarget: () => target }),
+		})
+		state.scanner = scanner
+		state.cleanup = () => { scanner.stop(); state.scanner = null }
+
+		status('catalog')
+		await scanIndex()
+		status('ocr')
+		await getOcr()
+		status('start')
 		try {
-			state.stream = await startCamera(video)
-			status('')
-			const torchBtn = $('#torch')
-			if (state.stream.getVideoTracks()[0]?.getCapabilities?.().torch) {
-				torchBtn.hidden = false
-				torchBtn.onclick = async () => { const on = torchBtn.getAttribute('aria-pressed') !== 'true'; await setTorch(state.stream, on); torchBtn.setAttribute('aria-pressed', String(on)) }
-			}
+			await scanner.start(settings.get('camera', null) || undefined)
+			status('looking')
+			await setupCameraTools(scanner)
 		} catch (e) {
-			status('Caméra indisponible : utilise le bouton Photo')
-			$('#shoot').disabled = true
+			// A saved camera may have disappeared: retry with the default one
+			try { settings.set('camera', null); await scanner.start(); status('looking'); await setupCameraTools(scanner) }
+			catch { st.textContent = t('scan.noCamera') }
 		}
-		$('#shoot').addEventListener('click', async () => {
-			if (!video.videoWidth) return
-			const crop = cropToGuide(video, video.videoWidth, video.videoHeight, $('#cam'), $('#guide'))
-			await processCrop(crop, status)
+
+		// Tap on the picture to focus there
+		$('#cam').addEventListener('click', async (e) => {
+			const r = e.currentTarget.getBoundingClientRect()
+			const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height
+			const dot = $('#fdot'); dot.style.left = x * 100 + '%'; dot.style.top = y * 100 + '%'; dot.hidden = false
+			setTimeout(() => { dot.hidden = true }, 900)
+			await scanner.focusAt(x, y)
 		})
+
 		$('#photo').addEventListener('change', async (e) => {
-			const f = e.target.files?.[0]; if (!f) return
-			const img = new Image(); img.src = URL.createObjectURL(f)
-			await img.decode()
-			await processCrop(cropPhoto(img), status)
-			URL.revokeObjectURL(img.src); e.target.value = ''
+			const f = e.target.files?.[0]; e.target.value = ''
+			if (!f) return
+			scanner.stop()
+			status('reading')
+			try {
+				const card = await photoToCard(f)
+				const r = await readCard(card, state.game, cardLang(), await scanIndex())
+				await handleResult({ ...r, picture: card, fromPhoto: true }, { scanner, getTarget: () => target })
+			} finally {
+				if (location.hash.startsWith('#/scan')) { try { await scanner.start(settings.get('camera', null) || undefined); status('looking') } catch { st.textContent = t('scan.noCamera') } }
+			}
 		})
-		state.cleanup = () => { stopCamera(state.stream); state.stream = null }
+		// Open the gallery picker without keeping the camera busy (saves memory on Android)
+		$('label[for=photo]').addEventListener('click', () => scanner.stopStream())
 	}
 
-	async function processCrop(crop, status) {
-		$('#shoot').disabled = true
-		try {
-			const t = document.createElement('canvas'); t.width = 126; t.height = 176
-			t.getContext('2d').drawImage(crop, 0, 0, 126, 176)
-			const r = await readCard(crop, state.lang, state.scanIndex, status)
-			ads.recordScan()
-			state.session.unshift({ uid: Date.now() + Math.random(), thumb: t.toDataURL('image/jpeg', 0.7), ...r, chosen: 0 })
-			renderSession()
-			toast(r.results.length ? `Reconnue : ${r.results[0].card.n}` : 'Carte non reconnue, réessaie ou choisis-la à la main')
-		} catch (e) {
-			console.error(e); status('Erreur de lecture : ' + e.message)
-		} finally {
-			const b = $('#shoot'); if (b) b.disabled = !state.stream
+	async function setupCameraTools(scanner) {
+		const cams = await scanner.cameras()
+		if (cams.length > 1) {
+			const lens = $('#lens'); lens.hidden = false
+			lens.onclick = async () => {
+				const cur = scanner.track?.getSettings?.().deviceId
+				const i = cams.findIndex((c) => c.deviceId === cur)
+				const next = cams[(i + 1) % cams.length]
+				settings.set('camera', next.deviceId)
+				await scanner.start(next.deviceId)
+				setupZoomTorch(scanner)
+				toast(`${t('scan.lens')} ${((i + 1) % cams.length) + 1}/${cams.length}`)
+			}
 		}
+		setupZoomTorch(scanner)
+	}
+	function setupZoomTorch(scanner) {
+		const caps = scanner.caps()
+		const zw = $('#zoomw'), z = $('#zoom')
+		if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+			zw.hidden = false
+			z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 8); z.step = caps.zoom.step || 0.1
+			z.value = settings.get('zoom', caps.zoom.min)
+			scanner.setZoom(Number(z.value))
+			z.oninput = () => { scanner.setZoom(Number(z.value)); settings.set('zoom', Number(z.value)) }
+		} else zw.hidden = true
+		const tb = $('#torch')
+		tb.hidden = !caps.torch
+		tb.onclick = async () => { const on = tb.getAttribute('aria-pressed') !== 'true'; await scanner.setTorch(on); tb.setAttribute('aria-pressed', String(on)) }
+	}
+
+	/** Decides what to do with a recognized card: add it (auto mode, certain) or ask first. */
+	async function handleResult(r, { scanner, getTarget }) {
+		const top = r.results[0]
+		const auto = settings.get('scanMode', 'check') === 'auto'
+		if (auto && r.strong && !r.fromPhoto) { await addScanned(top, r, getTarget()); return }
+		scanner.pause()
+		await propose(r, getTarget)
+		scanner.resume()
+	}
+
+	function resultLang(r, m) {
+		const g = GAMES[state.game]
+		if (state.game === 'pokemon' && m.lang === 'ja') return 'ja'
+		return r.parsed?.lang && g.langs.includes(r.parsed.lang) ? r.parsed.lang : m.lang
+	}
+
+	async function addScanned(m, r, binderId) {
+		const g = state.game, lang = resultLang(r, m)
+		const variant = defaultVariant(g, m.card)
+		const key = await store.addItem(binderId, { game: g, id: m.card.i, lang, variant, condition: 'NM', qty: 1 })
+		ads.recordScan()
+		navigator.vibrate?.(40)
+		state.session.unshift({ uid: Date.now() + Math.random(), key, binderId, game: g, lang, card: m.card, variant, value: priceOf(g, m.card.i, variant).value })
+		renderSession()
+		toast(t('scan.added', { name: m.card.n }))
+	}
+
+	function propose(r, getTarget) {
+		return new Promise((resolve) => {
+			const box = $('#proposal')
+			if (!box) return resolve()
+			const g = state.game
+			let i = 0
+			const read = [r.texts?.code, r.texts?.name].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim()
+			const shot = (() => { try { const c = document.createElement('canvas'); c.width = 126; c.height = 176; c.getContext('2d').drawImage(r.picture, 0, 0, 126, 176); return c.toDataURL('image/jpeg', 0.7) } catch { return '' } })()
+			const render = () => {
+				const m = r.results[i]
+				box.hidden = false
+				if (!m) {
+					box.innerHTML = `<h2>${t('scan.notFound')}</h2><p class="ocr-raw">${esc(t('scan.read', { text: read || '—' }))}</p>
+						<div class="actions"><a class="btn" href="#/" id="pr-search">${t('scan.searchInstead')}</a><button class="btn primary" id="pr-skip">${t('scan.skip')}</button></div>`
+					$('#pr-skip').onclick = done
+					$('#pr-search').onclick = () => { state.query = r.texts?.name?.trim() ?? ''; done() }
+					return
+				}
+				const s = G(g).sets[m.card.s]
+				const lang = resultLang(r, m)
+				const v = defaultVariant(g, m.card)
+				box.innerHTML = `
+					<h2>${t('scan.found')}</h2>
+					<div class="match">
+						${shot ? `<img class="thumb" src="${shot}" alt="">` : ''}
+						${img(g, m.card, lang, 'low')}
+						<div><b>${esc(m.card.n)}</b><span class="sub"><span class="flag">${langChip(lang)}</span> ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(m.card, s))}</span>
+							<span class="price">${fmtEur(priceOf(g, m.card.i, v).value)}</span></div>
+					</div>
+					${r.results.length > 1 ? `<p class="small muted">${t('scan.other')}</p><div class="seg wrap">${r.results.map((x, j) => j === i ? '' : `<button data-alt="${j}">${esc(x.card.n)} · ${esc(GAMES[g].numberLabel(x.card, G(g).sets[x.card.s]))}</button>`).join('')}</div>` : ''}
+					<p class="ocr-raw">${esc(t('scan.read', { text: read || '—' }))}</p>
+					<div class="actions"><button class="btn" id="pr-skip">${t('scan.skip')}</button><button class="btn primary" id="pr-ok">${t('scan.confirm')}</button></div>`
+				$$('[data-alt]', box).forEach((b) => b.addEventListener('click', () => { i = Number(b.dataset.alt); render() }))
+				$('#pr-ok').onclick = async () => { await addScanned(r.results[i], r, getTarget()); done() }
+				$('#pr-skip').onclick = done
+				$('#pr-ok').focus({ preventScroll: true })
+			}
+			const done = () => { box.hidden = true; box.innerHTML = ''; resolve() }
+			render()
+		})
 	}
 
 	function renderSession() {
 		const box = $('#session'); if (!box) return
-		if (!state.session.length) { box.innerHTML = `<p class="empty small">Les cartes scannées s'affichent ici. Tu pourras corriger la reconnaissance puis tout ajouter d'un coup.</p>`; return }
+		if (!state.session.length) { box.innerHTML = ''; return }
+		const total = state.session.reduce((a, s) => a + (s.value ?? 0), 0)
 		box.innerHTML = `
-			<h2>Session : ${state.session.length} carte${state.session.length > 1 ? 's' : ''}</h2>
-			<ul class="list">${state.session.map((s) => {
-				const r = s.results[s.chosen]
-				return `<li class="panel" style="padding:10px">
-					<div style="display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center">
-						<img class="thumb" src="${s.thumb}" alt="Photo scannée">
-						<div>${r ? `<b>${esc(r.card.n)}</b><div class="sub muted small"><span class="flag">${r.lang.toUpperCase()}</span> ${esc(setName(db.sets[r.card.s], r.lang))} · ${esc(r.card.l)}</div>` : '<b>Non reconnue</b>'}
-							<div class="ocr-raw">Lu : ${esc(s.bottom || '—')} · ${esc(s.name || '—')}</div></div>
-						<div class="price">${r ? fmtEur(priceOf(r.card.i, defaultVariant(r.card)).value) : ''}</div>
-					</div>
-					${s.results.length > 1 ? `<div class="alts"><span class="small muted">Autres :</span>${s.results.map((x, i) => i === s.chosen ? '' : `<button class="chip" data-pick="${s.uid}:${i}">${esc(x.card.n)} · ${esc(x.card.l)} <span class="flag">${x.lang.toUpperCase()}</span></button>`).join('')}</div>` : ''}
-					<div class="row" style="margin-top:8px">${r ? `<a class="btn" href="#/card/${r.lang}/${encodeURIComponent(r.card.i)}">Voir</a>` : ''}<button class="btn danger" data-drop="${s.uid}">Retirer</button></div>
-				</li>`
-			}).join('')}</ul>
-			<div class="row"><button class="btn primary" id="sess-add" style="flex:1">Ajouter les cartes reconnues au classeur</button><button class="btn" id="sess-end">Terminer</button></div>`
-		$$('[data-pick]').forEach((b) => b.addEventListener('click', () => {
-			const [uid, i] = b.dataset.pick.split(':'); const s = state.session.find((x) => String(x.uid) === uid); s.chosen = Number(i); renderSession()
+			<div class="session-head"><h2>${t('scan.session', { n: state.session.length, v: fmtEur(total) })}</h2><button class="btn" id="sess-end">${t('scan.finish')}</button></div>
+			<ul class="rows">${state.session.map((s) => `${row(s.game, s.card, s.lang, { variant: s.variant })}<li class="qty"><button class="btn small" data-undo="${s.uid}">${t('scan.undo')}</button></li>`).join('')}</ul>`
+		$$('[data-undo]').forEach((b) => b.addEventListener('click', async () => {
+			const s = state.session.find((x) => String(x.uid) === b.dataset.undo)
+			await store.removeOne(s.binderId, s.key)
+			state.session = state.session.filter((x) => x !== s); renderSession()
 		}))
-		$$('[data-drop]').forEach((b) => b.addEventListener('click', () => { state.session = state.session.filter((x) => String(x.uid) !== b.dataset.drop); renderSession() }))
-		$('#sess-add').onclick = async () => {
-			const binders = await store.ensureDefault()
-			const bid = settings.get('lastBinder', binders[0].id)
-			const target = binders.find((b) => b.id === bid) ?? binders[0]
-			let n = 0
-			for (const s of state.session) {
-				const r = s.results[s.chosen]; if (!r) continue
-				await store.addItem(target.id, { id: r.card.i, lang: r.lang, variant: defaultVariant(r.card), condition: 'NM', qty: 1 }); n++
-			}
-			toast(`${n} carte${n > 1 ? 's' : ''} ajoutée${n > 1 ? 's' : ''} à « ${target.name} »`)
-			await endSession()
-		}
 		$('#sess-end').onclick = endSession
 	}
-
-	// Fin de session = pause naturelle : c'est le seul moment où une publicité peut apparaître
+	// End of a session = natural break: the only moment an ad may show
 	async function endSession() {
-		state.session = []
-		renderSession()
+		state.session = []; renderSession()
+		state.scanner?.pause()
 		await ads.atNaturalBreak()
+		state.scanner?.resume({ unlock: true })
 	}
 
-	// ---------- réglages ----------
+	// ---------- settings ----------
 	async function viewSettings() {
-		const m = db.trendMeta?.metrics
+		for (const g of GAME_IDS) await loadGame(g).catch(() => {})
+		const lines = GAME_IDS.filter((g) => G(g)).map((g) => t('settings.data.game', { game: GAMES[g].name, usd: fmtDay(G(g).usdUpdated), eur: fmtDate(G(g).eurUpdated) }))
+		const models = GAME_IDS.filter((g) => G(g)?.trendMeta?.metrics).map((g) => { const m = G(g).trendMeta.metrics.down; return t('settings.model', { game: GAMES[g].name, auc: m.auc_test, top: pct(m.top_decile_observed_rate), base: pct(m.base_rate_test) }) })
 		view.innerHTML = `<div class="settings">
-			<h1>Réglages</h1>
-			<section class="panel">
-				<h2>Publicité</h2>
+			<h1>${t('settings.title')}</h1>
+			<section><h2>${t('settings.uiLang')}</h2><div class="seg">${UI_LANGS.map((l) => `<button data-ui="${l}" aria-pressed="${l === uiLang()}">${l === 'fr' ? 'Français' : 'English'}</button>`).join('')}</div></section>
+			<section><h2>${t('settings.ads')}</h2>
 				${ads.premium
-					? `<p>Version sans publicité active. Merci !</p><button class="btn" id="unbuy">Réactiver les pubs (test)</button>`
-					: `<p>Une publicité, que l'on peut passer après ${CONFIG.adSkipSeconds} s, s'affiche au plus toutes les ${CONFIG.adEveryScans} cartes scannées, à la fin d'une session de scan.</p>
-						<p class="muted small">Prochaine possible dans ${Math.max(0, CONFIG.adEveryScans - ads.sinceLast)} scan(s) · ${ads.totalScans} scans au total</p>
-						<button class="btn accent block" id="buy">Supprimer les publicités pour toujours : ${CONFIG.premiumPrice}</button>
-						<p class="muted small">Prototype web : l'achat est simulé. Dans l'appli Android, il passera par Google Play et sera restauré sur un nouveau téléphone.</p>`}
+					? `<p>${t('settings.ads.premium')}</p><button class="btn" id="unbuy">${t('settings.ads.reset')}</button>`
+					: `<p>${t('settings.ads.rule', { s: CONFIG.adSkipSeconds, n: CONFIG.adEveryScans })}</p>
+						<p class="muted small">${t('settings.ads.next', { n: Math.max(0, CONFIG.adEveryScans - ads.sinceLast), total: ads.totalScans })}</p>
+						<button class="btn primary block" id="buy">${t('settings.ads.buy', { price: CONFIG.premiumPrice })}</button>
+						<p class="muted small">${t('settings.ads.sim')}</p>`}
 			</section>
-			<section class="panel">
-				<h2>Sauvegarde et compte</h2>
-				<p>Tes classeurs sont enregistrés sur ce téléphone. La connexion avec un compte Google, pour les retrouver sur un nouvel appareil, arrive avec l'appli Android. En attendant, exporte-les :</p>
-				<div class="row"><button class="btn" id="exp">Exporter (fichier)</button><button class="btn" id="copy">Copier</button><label class="btn" for="imp-file">Importer un fichier</label><input type="file" id="imp-file" accept="application/json,.json" hidden></div>
-				<details style="margin-top:10px"><summary class="small">Coller une sauvegarde</summary><textarea id="imp-text" aria-label="Sauvegarde à importer"></textarea><button class="btn" id="imp-go" style="margin-top:8px">Importer le texte</button></details>
+			<section><h2>${t('settings.backup')}</h2><p>${t('settings.backup.text')}</p>
+				<div class="inline wrap"><button class="btn" id="exp">${t('settings.export')}</button><button class="btn" id="copy">${t('settings.copy')}</button><label class="btn" for="imp-file">${t('settings.import')}</label><input type="file" id="imp-file" accept="application/json,.json" hidden></div>
+				<details><summary class="small">${t('settings.paste')}</summary><textarea id="imp-text"></textarea><button class="btn" id="imp-go">${t('settings.importText')}</button></details>
 			</section>
-			<section class="panel">
-				<h2>Données</h2>
-				<p class="small">Prix TCGplayer : relevé du ${esc(db.meta.usdUpdated ?? '—')} · Cardmarket : ${esc(db.meta.eurUpdated ?? 'pas encore relevé (premier relevé au prochain job de nuit)')} · 1 € = ${db.meta.usdPerEur} $ (BCE, ${esc(db.meta.rateDate)}).</p>
-				${m ? `<p class="small">Modèle de tendance testé sur 2026 (${db.trendMeta.test_rows.toLocaleString('fr-FR')} observations) : AUC ${m.down.auc_test} pour la baisse, ${m.up.auc_test} pour la hausse. Les 10 % de cartes jugées les plus à risque ont baissé de plus de 10 % dans ${pct(m.down.top_decile_observed_rate)} des cas, contre ${pct(m.down.base_rate_test)} en moyenne.</p>` : ''}
-				<p class="small muted">Sources : catalogue <a href="https://www.tcgdex.dev">TCGdex</a> ; prix historiques <a href="https://github.com/novaoc/rarebox-price-history">Rarebox Price History</a>, construits à partir des données TCGplayer via <a href="https://tcgcsv.com">TCGCSV</a> ; guide de prix Cardmarket ; taux BCE. Appli non officielle, sans lien avec Nintendo, Creatures, GAME FREAK ou The Pokémon Company. Les cotes et tendances sont indicatives.</p>
+			<section><h2>${t('settings.data')}</h2>
+				<p class="small">${t('settings.data.rate', { r: meta.usdPerEur, d: meta.rateDate, b: fmtDate(meta.built) })}</p>
+				${lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
+				${models.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
+				<p class="small muted">${t('settings.sources')}</p>
 			</section>
-			<section class="panel">
-				<h2>Réinitialiser</h2>
-				<button class="btn danger" id="wipe">Effacer tous les classeurs de ce téléphone</button>
-			</section></div>`
-		$('#buy')?.addEventListener('click', async () => {
-			const sheet = $('#sheet')
-			sheet.innerHTML = `<div role="dialog" aria-modal="true"><h2 style="margin-top:0">Supprimer les publicités</h2><p>Achat unique de ${CONFIG.premiumPrice}, valable à vie.</p><p class="muted small">Simulation : aucun paiement n'est effectué dans ce prototype.</p><div class="row"><button class="btn" id="b-x">Annuler</button><button class="btn accent" id="b-ok" style="flex:1">Simuler l'achat</button></div></div>`
-			sheet.hidden = false
-			$('#b-x').onclick = () => { sheet.hidden = true }
-			$('#b-ok').onclick = async () => { await ads.buyPremium(); sheet.hidden = true; toast('Publicités supprimées'); viewSettings() }
-		})
+			<section><h2>${t('settings.reset')}</h2><button class="btn danger" id="wipe">${t('settings.wipe')}</button></section></div>`
+		$$('[data-ui]').forEach((b) => b.addEventListener('click', () => { setUiLang(b.dataset.ui); renderHeader(); viewSettings() }))
+		$('#buy')?.addEventListener('click', () => openSheet(`<h2>${t('buy.title')}</h2><p>${t('buy.text', { price: CONFIG.premiumPrice })}</p><p class="muted small">${t('buy.sim')}</p>
+			<div class="actions"><button class="btn" id="b-x">${t('add.cancel')}</button><button class="btn primary" id="b-ok">${t('buy.ok')}</button></div>`, () => {
+			$('#b-x').onclick = closeSheet
+			$('#b-ok').onclick = async () => { await ads.buyPremium(); closeSheet(); toast(t('buy.done')); viewSettings() }
+		}))
 		$('#unbuy')?.addEventListener('click', () => { ads.resetPremium(); viewSettings() })
 		$('#exp').onclick = async () => {
 			const blob = new Blob([await store.exportAll()], { type: 'application/json' })
 			const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `classeur-tcg-${new Date().toLocaleDateString('fr-CA')}.json`; a.click()
 			setTimeout(() => URL.revokeObjectURL(a.href), 2000)
 		}
-		$('#copy').onclick = async () => { try { await navigator.clipboard.writeText(await store.exportAll()); toast('Sauvegarde copiée') } catch { toast('Copie refusée par le navigateur') } }
-		const doImport = async (text) => { try { const n = await store.importAll(text); toast(`${n} classeur(s) importé(s)`) } catch (e) { toast('Import impossible : ' + e.message) } }
+		$('#copy').onclick = async () => { try { await navigator.clipboard.writeText(await store.exportAll()); toast(t('settings.copied')) } catch { toast(t('settings.copyFail')) } }
+		const doImport = async (text) => { try { toast(t('settings.imported', { n: await store.importAll(text) })) } catch (e) { toast(t('settings.importFail', { msg: e.message })) } }
 		$('#imp-file').onchange = async (e) => { const f = e.target.files?.[0]; if (f) await doImport(await f.text()) }
 		$('#imp-go').onclick = () => doImport($('#imp-text').value)
 		$('#wipe').onclick = async () => {
 			const btn = $('#wipe')
-			if (!btn.dataset.confirm) { btn.dataset.confirm = '1'; btn.textContent = 'Confirmer : tout effacer'; return }
+			if (!btn.dataset.confirm) { btn.dataset.confirm = '1'; btn.textContent = t('settings.wipeConfirm'); return }
 			for (const b of await store.binders()) await store.remove(b.id)
-			toast('Classeurs effacés'); viewSettings()
+			toast(t('settings.wiped')); viewSettings()
 		}
 	}
 
-	// ---------- routeur ----------
+	// ---------- router ----------
 	async function route() {
 		state.cleanup?.(); state.cleanup = null
-		// Quitter le scanner avec une session en cours compte aussi comme une pause naturelle
 		if (state.session.length && !location.hash.startsWith('#/scan')) { state.session = []; await ads.atNaturalBreak() }
 		const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
 		const tab = { '': 'search', card: 'search', scan: 'scan', binders: 'binders', binder: 'binders', settings: 'settings' }[parts[0]] ?? 'search'
 		$$('.tabs a').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current') })
 		try {
-			if (parts[0] === 'card') await viewCard(parts[1], parts[2])
+			if (parts[0] === 'card') await viewCard(parts[1], parts[2], parts[3])
 			else if (parts[0] === 'scan') await viewScan()
 			else if (parts[0] === 'binders') await viewBinders()
 			else if (parts[0] === 'binder') await viewBinder(parts[1])
@@ -499,21 +654,33 @@ import { startCamera, stopCamera, setTorch, cropToGuide, cropPhoto, readCard, ge
 			else await viewSearch()
 		} catch (e) {
 			console.error(e)
-			view.innerHTML = `<p class="empty">Erreur : ${esc(e.message)}</p>`
+			view.innerHTML = `<p class="empty">${esc(t('error.generic', { msg: e.message }))}</p>`
 		}
-		if (parts[0] !== '' && parts[0] !== undefined) window.scrollTo(0, 0)
+		if (parts[0]) window.scrollTo(0, 0)
 	}
-
-	$$('.langs button').forEach((b) => b.addEventListener('click', async () => {
-		setLang(b.dataset.lang)
-		if (!location.hash || location.hash === '#/' ) route()
-		else if (location.hash.startsWith('#/scan')) $$('[data-sl]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.sl === state.lang)))
-		else location.hash = '#/'
-	}))
 	window.addEventListener('hashchange', route)
 
-	setLang(state.lang)
-	loadCore().then(route).catch((e) => { $('#boot-msg').textContent = 'Impossible de charger les données : ' + e.message })
+	// ---------- start: language on first launch ----------
+	function welcome() {
+		return new Promise((resolve) => {
+			const el = $('#welcome')
+			el.hidden = false
+			el.innerHTML = `<div><div class="logo-big">${$('.brand svg').outerHTML}</div>
+				<h1>Langue de l'appli · App language</h1>
+				<div class="choices"><button class="choice" data-l="fr">Français</button><button class="choice" data-l="en">English</button></div>
+				<p class="muted small">Modifiable dans Réglages · You can change it in Settings</p></div>`
+			$$('[data-l]', el).forEach((b) => b.addEventListener('click', () => { setUiLang(b.dataset.l); el.hidden = true; el.innerHTML = ''; resolve() }))
+			el.querySelector('button').focus()
+		})
+	}
+
+	;(async () => {
+		if (!uiLang()) await welcome()
+		document.documentElement.lang = uiLang()
+		renderHeader()
+		try { await loadMeta() } catch { /* the app works with the built-in rate */ }
+		route()
+	})()
 	if ('serviceWorker' in navigator && location.protocol === 'https:' && !CONFIG.native) navigator.serviceWorker.register('sw.js').catch(() => {})
-	window.__app = { state, db, store, ads }
+	window.__app = { state, store, ads }
 }

@@ -1,11 +1,14 @@
-// Tests de la lecture OCR et de la recherche de carte sur le vrai catalogue.
-// Usage : node scripts/test-ocr-match.mjs build/data
+// Recognition tests (OCR text -> card) on the real catalogs.
+// Usage: node scripts/test-ocr-match.mjs build/data/pokemon [build/data/mtg] [build/data/yugioh]
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore } from '../app/js/ocr-match.js'
+import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey } from '../app/js/ocr-match.js'
+import { existsSync } from 'node:fs'
 
-const DATA = process.argv[2] ?? 'build/data'
+const DATA = process.argv[2] ?? 'build/data/pokemon'
+const MTG = process.argv[3]
+const YGO = process.argv[4]
 const j = (f) => JSON.parse(readFileSync(join(DATA, f), 'utf8'))
 const sets = j('sets.json')
 const catalogs = { en: j('catalog-en.json'), fr: j('catalog-fr.json'), ja: j('catalog-ja.json') }
@@ -59,5 +62,53 @@ t('nom seul quand le numéro est illisible', () => {
 t('ressemblance de nom tolérante aux fautes', () => {
 	assert.ok(nameScore('Dracaufeu-ex', 'BASE Dracaufcu-ex PV 330') > 0.8)
 })
+
+t('carte FR en ne chargeant que le catalogue anglais (mêmes identifiants)', () => {
+	const only = buildScanIndex(sets, { en: catalogs.en })
+	const r = matchCard(parseCardText('G MEW FR 006/165'), '', 'en', only)
+	assert.equal(r[0].card.i, 'sv03.5-006'); assert.equal(r[0].lang, 'fr')
+})
+
+t('Yu-Gi-Oh! : codes d\'impression', () => {
+	assert.equal(codeKey('LOB-EN119'), codeKey('LOB-FR119'))
+	assert.equal(codeKey('MRL-E129'), codeKey('MRL-F129'))
+	const p = parseYgoText('LOB-FRI19')
+	assert.equal(p.key, 'LOB-119'); assert.equal(p.lang, 'fr')
+	assert.equal(parseYgoText('55144522').passcode, 55144522)
+})
+
+t('Magic : ligne de collection', () => {
+	const a = parseMtgText('0107 M\nDMU • FR CHRIS RAHN')
+	assert.equal(a.num, '107'); assert.equal(a.lang, 'fr'); assert.ok(a.codes.includes('DMU'))
+	const b = parseMtgText('107/281 M\nDMU • EN')
+	assert.equal(b.num, '107'); assert.equal(b.total, 281)
+})
+
+if (MTG && existsSync(join(MTG, 'catalog-en.json'))) {
+	const ms = JSON.parse(readFileSync(join(MTG, 'sets.json'), 'utf8'))
+	const mc = { en: JSON.parse(readFileSync(join(MTG, 'catalog-en.json'), 'utf8')), fr: JSON.parse(readFileSync(join(MTG, 'catalog-fr.json'), 'utf8')) }
+	const mi = buildMtgIndex(ms, mc)
+	t('Magic : Sheoldred par code + numéro (FR)', () => {
+		const r = matchMtg(parseMtgText('0107 M\nDMU • FR'), '', 'fr', mi)
+		assert.equal(r[0].card.i, 'dmu-107'); assert.equal(r[0].lang, 'fr'); assert.ok(r[0].score >= 3)
+	})
+	t('Magic : par le nom seul', () => {
+		const r = matchMtg(parseMtgText(''), 'Sheoldred, the Apocalypse', 'en', mi)
+		assert.ok(r.length && r[0].card.n === 'Sheoldred, the Apocalypse', JSON.stringify(r.slice(0, 2).map((x) => [x.card.i, x.score])))
+	})
+}
+if (YGO && existsSync(join(YGO, 'catalog-en.json'))) {
+	const ys = JSON.parse(readFileSync(join(YGO, 'sets.json'), 'utf8'))
+	const yc = { en: JSON.parse(readFileSync(join(YGO, 'catalog-en.json'), 'utf8')), fr: JSON.parse(readFileSync(join(YGO, 'catalog-fr.json'), 'utf8')) }
+	const yi = buildYgoIndex(yc)
+	t('Yu-Gi-Oh! : Pot de Cupidité par code FR', () => {
+		const r = matchYgo(parseYgoText('LOB-FR119'), '', 'fr', yi, ys)
+		assert.ok(['LOB-EN119', 'LOB-119'].includes(r[0].card.i)); assert.equal(r[0].lang, 'fr')
+	})
+	t('Yu-Gi-Oh! : par passcode', () => {
+		const r = matchYgo(parseYgoText('55144522'), 'Pot of Greed', 'en', yi, ys)
+		assert.ok(r.length && r[0].card.pc === 55144522)
+	})
+}
 
 console.log(`\n${pass} tests réussis`)

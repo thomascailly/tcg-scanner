@@ -11,17 +11,13 @@
  */
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { codeKey } from '../app/js/ocr-match.js'
+import { despike } from './despike.mjs'
 
 const [EN, FR, SETS, RB, OUT = 'build/data/yugioh'] = process.argv.slice(2)
 mkdirSync(join(OUT, 'history'), { recursive: true })
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'))
 export const slug = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-// "LOB-EN119" / "LOB-119" / "MRL-E129" / "LOB-FR119" -> "LOB-119"
-export function codeKey(code) {
-	const m = String(code).toUpperCase().match(/^([A-Z0-9]+)-(EN|FR|DE|IT|PT|SP|ES|JP|KR|AE|E|F|G|I|S|P)?([A-Z]?\d+)$/)
-	return m ? `${m[1]}-${m[3]}` : String(code).toUpperCase()
-}
-
 const enCards = readJson(EN).data
 const frNames = new Map(readJson(FR).data.map((c) => [c.id, c.name]))
 const setList = readJson(SETS)
@@ -87,7 +83,7 @@ for (const c of enCards) {
 			const out = hist.get(setId)
 			const pu = []
 			for (const t of variants) {
-				const pts = series[t]
+				const pts = despike(series[t])
 				const last = pts[pts.length - 1]
 				pu.push([t, last[1], last[0]])
 				let p0 = 0

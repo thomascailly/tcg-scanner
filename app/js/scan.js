@@ -1,144 +1,244 @@
-// Caméra + lecture du texte de la carte (Tesseract.js, exécuté sur le téléphone).
+// Camera and continuous card recognition (Tesseract.js, running on the phone).
 //
-// Principe : la carte est cadrée dans le gabarit ; on recadre l'image sur ce gabarit, puis on lit
-//  - la bande du bas (code d'extension, langue, numéro « 006/165 »)
-//  - la bande du haut (nom), qui sert à départager les candidats.
-import { parseCardText, matchCard } from './ocr-match.js'
+// Every ~300 ms the frame inside the on-screen frame is cut out. When the picture is still and sharp
+// enough, the reader reads the printed code (set code + number, or Yu-Gi-Oh! printing code), then the
+// name if needed, and the result is handed to the app. After a card is recognized, the scanner waits
+// for the picture to change (next card) before reading again.
 import { CONFIG } from './config.js'
+import { GAMES } from './games.js'
 
-let worker = null
-let workerPromise = null
+const CODE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&-• '
+let worker = null, workerPromise = null
 
 function loadScript(src) {
 	return new Promise((resolve, reject) => {
 		if (window.Tesseract) return resolve()
 		const s = document.createElement('script')
-		s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('OCR introuvable'))
+		s.src = src; s.onload = resolve; s.onerror = () => reject(new Error('OCR not found'))
 		document.head.appendChild(s)
 	})
 }
-
-export async function getOcr(onStatus = () => {}) {
+export async function getOcr() {
 	if (worker) return worker
 	workerPromise ??= (async () => {
-		onStatus('Chargement du moteur de lecture…')
 		await loadScript('vendor/tesseract/tesseract.min.js')
 		const base = new URL('vendor/tesseract/', location.href).href
-		const w = await window.Tesseract.createWorker('eng', 1, {
-			workerPath: base + 'worker.min.js',
-			corePath: base + 'core',
-			langPath: base + 'lang',
-			gzip: CONFIG.ocrGzip !== false,
-			workerBlobURL: false,
+		worker = await window.Tesseract.createWorker('eng', 1, {
+			workerPath: base + 'worker.min.js', corePath: base + 'core', langPath: base + 'lang',
+			gzip: CONFIG.ocrGzip !== false, workerBlobURL: false,
 		})
-		worker = w
-		onStatus('')
-		return w
+		return worker
 	})()
 	return workerPromise
 }
 
-/** Démarre la caméra arrière dans <video>. */
-export async function startCamera(video) {
-	if (!navigator.mediaDevices?.getUserMedia) throw new Error('Caméra indisponible dans ce navigateur')
-	const stream = await navigator.mediaDevices.getUserMedia({
-		audio: false,
-		video: { facingMode: { ideal: 'environment' }, width: { ideal: 2560 }, height: { ideal: 1440 } },
-	})
-	video.srcObject = stream
-	await video.play()
-	return stream
+// ---------- image helpers ----------
+function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c }
+
+/** Small grey thumbnail, to tell whether the picture moves or changed card. */
+function thumb(src) {
+	const c = canvas(24, 34), ctx = c.getContext('2d', { willReadFrequently: true })
+	ctx.drawImage(src, 0, 0, 24, 34)
+	const px = ctx.getImageData(0, 0, 24, 34).data, out = new Uint8Array(24 * 34)
+	for (let i = 0; i < out.length; i++) out[i] = (px[i * 4] * 3 + px[i * 4 + 1] * 6 + px[i * 4 + 2]) / 10
+	return out
+}
+function diff(a, b) {
+	if (!a || !b) return 255
+	let s = 0
+	for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i])
+	return s / a.length
+}
+/** Sharpness of a region: variance of the Laplacian (higher = sharper). */
+export function sharpness(src, [y0, y1, x0, x1]) {
+	const sw = src.width * (x1 - x0), sh = src.height * (y1 - y0)
+	const w = 360, h = Math.max(8, Math.round(360 * sh / sw))
+	const c = canvas(w, h), ctx = c.getContext('2d', { willReadFrequently: true })
+	ctx.drawImage(src, src.width * x0, src.height * y0, sw, sh, 0, 0, w, h)
+	const px = ctx.getImageData(0, 0, w, h).data
+	const g = new Float32Array(w * h)
+	for (let i = 0; i < g.length; i++) g[i] = (px[i * 4] * 3 + px[i * 4 + 1] * 6 + px[i * 4 + 2]) / 10
+	let sum = 0, sum2 = 0, n = 0
+	for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+		const i = y * w + x
+		const l = 4 * g[i] - g[i - 1] - g[i + 1] - g[i - w] - g[i + w]
+		sum += l; sum2 += l * l; n++
+	}
+	const m = sum / n
+	return sum2 / n - m * m
 }
 
-export function stopCamera(stream) {
-	stream?.getTracks().forEach((t) => t.stop())
-}
-
-export async function setTorch(stream, on) {
-	const track = stream?.getVideoTracks?.()[0]
-	if (!track?.getCapabilities?.().torch) return false
-	await track.applyConstraints({ advanced: [{ torch: on }] })
-	return true
-}
-
-/**
- * Recadre l'image affichée (vidéo en object-fit: cover, ou photo) sur le gabarit à l'écran.
- * Renvoie un canvas contenant uniquement la carte.
- */
-export function cropToGuide(source, srcW, srcH, container, guide) {
-	const cr = container.getBoundingClientRect(), gr = guide.getBoundingClientRect()
-	const scale = Math.max(cr.width / srcW, cr.height / srcH)
-	const offX = (cr.width - srcW * scale) / 2, offY = (cr.height - srcH * scale) / 2
-	const sx = (gr.left - cr.left - offX) / scale, sy = (gr.top - cr.top - offY) / scale
-	const sw = gr.width / scale, sh = gr.height / scale
-	const c = document.createElement('canvas')
-	c.width = Math.round(sw); c.height = Math.round(sh)
-	c.getContext('2d').drawImage(source, sx, sy, sw, sh, 0, 0, c.width, c.height)
-	return c
-}
-
-/** Recadrage d'une photo importée : on suppose la carte centrée et bien cadrée. */
-export function cropPhoto(img) {
-	const w = img.naturalWidth, h = img.naturalHeight, ratio = 63 / 88
-	let cw = w, ch = w / ratio
-	if (ch > h) { ch = h; cw = h * ratio }
-	const c = document.createElement('canvas')
-	c.width = Math.round(cw); c.height = Math.round(ch)
-	c.getContext('2d').drawImage(img, (w - cw) / 2, (h - ch) / 2, cw, ch, 0, 0, c.width, c.height)
-	return c
-}
-
-// Extrait une bande de la carte, agrandie et contrastée pour l'OCR
-function strip(card, y0, y1, x0 = 0, x1 = 1) {
+/** One band of the card, enlarged and contrast-stretched for the reader. */
+export function strip(card, [y0, y1, x0, x1]) {
 	const sx = card.width * x0, sy = card.height * y0, sw = card.width * (x1 - x0), sh = card.height * (y1 - y0)
 	const scale = Math.min(4, Math.max(1, 1800 / sw))
-	const c = document.createElement('canvas')
-	c.width = Math.round(sw * scale); c.height = Math.round(sh * scale)
+	const c = canvas(Math.round(sw * scale), Math.round(sh * scale))
 	const ctx = c.getContext('2d', { willReadFrequently: true })
 	ctx.imageSmoothingQuality = 'high'
 	ctx.drawImage(card, sx, sy, sw, sh, 0, 0, c.width, c.height)
 	const img = ctx.getImageData(0, 0, c.width, c.height), px = img.data
-	// Niveaux de gris + étirement du contraste entre les centiles 2 et 98
 	const hist = new Uint32Array(256)
-	for (let i = 0; i < px.length; i += 4) {
-		const g = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 | 0
-		px[i] = g; hist[g]++
-	}
+	for (let i = 0; i < px.length; i += 4) { const g = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000 | 0; px[i] = g; hist[g]++ }
 	const n = px.length / 4
 	let lo = 0, hi = 255, acc = 0
 	for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.02) { lo = v; break } }
 	acc = 0
 	for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > n * 0.02) { hi = v; break } }
 	const k = 255 / Math.max(1, hi - lo)
-	for (let i = 0; i < px.length; i += 4) {
-		const g = Math.max(0, Math.min(255, (px[i] - lo) * k))
-		px[i] = px[i + 1] = px[i + 2] = g
-	}
+	for (let i = 0; i < px.length; i += 4) { const g = Math.max(0, Math.min(255, (px[i] - lo) * k)); px[i] = px[i + 1] = px[i + 2] = g }
 	ctx.putImageData(img, 0, 0)
 	return c
 }
 
-/** Lit une carte recadrée et renvoie { parsed, bottom, name, results }. */
-export async function readCard(cardCanvas, lang, index, onStatus = () => {}) {
-	const w = await getOcr(onStatus)
-	onStatus('Lecture du numéro…')
-	await w.setParameters({
-		tessedit_pageseg_mode: '6',
-		tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&- ',
-	})
-	const bottom = (await w.recognize(strip(cardCanvas, 0.875, 0.995))).data.text
-	let parsed = parseCardText(bottom)
-	onStatus('Lecture du nom…')
-	await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' })
-	const name = (await w.recognize(strip(cardCanvas, 0.025, 0.105, 0.04, 0.78))).data.text
-	let results = matchCard(parsed, name, lang, index)
-	// Second essai sur une bande un peu plus haute (cartes anciennes, cadrage approximatif)
-	if (!parsed.num) {
-		await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&- ' })
-		const b2 = (await w.recognize(strip(cardCanvas, 0.83, 0.96))).data.text
-		const p2 = parseCardText(b2)
-		if (p2.num) { parsed = p2; results = matchCard(p2, name, lang, index) }
+/** Cuts the on-screen frame out of the video (shown with object-fit: cover). */
+export function cropToGuide(video, container, guide, maxH = 1400) {
+	const vw = video.videoWidth, vh = video.videoHeight
+	const cr = container.getBoundingClientRect(), gr = guide.getBoundingClientRect()
+	const scale = Math.max(cr.width / vw, cr.height / vh)
+	const offX = (cr.width - vw * scale) / 2, offY = (cr.height - vh * scale) / 2
+	const sx = (gr.left - cr.left - offX) / scale, sy = (gr.top - cr.top - offY) / scale
+	const sw = gr.width / scale, sh = gr.height / scale
+	const k = Math.min(1, maxH / sh)
+	const c = canvas(Math.round(sw * k), Math.round(sh * k))
+	c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height)
+	return c
+}
+
+/** A photo from the gallery or camera app, reduced on decode so it does not fill the phone's memory. */
+export async function photoToCard(file) {
+	let bmp
+	try { bmp = await createImageBitmap(file, { resizeWidth: 1400, resizeQuality: 'high' }) } catch { bmp = await createImageBitmap(file) }
+	const ratio = 63 / 88
+	let cw = bmp.width, ch = cw / ratio
+	if (ch > bmp.height) { ch = bmp.height; cw = ch * ratio }
+	const c = canvas(Math.round(cw), Math.round(ch))
+	c.getContext('2d').drawImage(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch, 0, 0, c.width, c.height)
+	bmp.close?.()
+	return c
+}
+
+/** Reads one card picture and returns what was read and the matching cards. */
+export async function readCard(card, game, lang, index) {
+	const g = GAMES[game]
+	const w = await getOcr()
+	const texts = {}
+	await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: CODE_CHARS })
+	texts.code = (await w.recognize(strip(card, g.ocr.code[0]))).data.text
+	let parsed = g.parse(texts)
+	const hasId = (p) => p.num || p.key || p.passcode
+	if (!hasId(parsed) && g.ocr.code[1]) {
+		texts.code += '\n' + (await w.recognize(strip(card, g.ocr.code[1]))).data.text
+		parsed = g.parse(texts)
 	}
-	onStatus('')
-	return { parsed, bottom: bottom.trim(), name: name.trim(), results }
+	if (game === 'yugioh' && !parsed.key && g.ocr.extra) {
+		texts.extra = (await w.recognize(strip(card, g.ocr.extra))).data.text
+		parsed = g.parse(texts)
+	}
+	let results = g.match(parsed, '', lang, index)
+	const clear = results[0]?.score >= 3 && !(results[1] && results[1].score >= results[0].score - 0.3)
+	if (!clear) {
+		await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' })
+		texts.name = (await w.recognize(strip(card, g.ocr.name))).data.text
+		results = g.match(parsed, texts.name, lang, index)
+	}
+	const top = results[0]
+	const strong = !!top && top.score >= 3 && !(results[1] && results[1].score >= top.score - 0.3)
+	return { texts, parsed, results, strong }
+}
+
+// ---------- the scanner ----------
+export class Scanner {
+	constructor(opts) {
+		Object.assign(this, opts)   // video, container, guide, onStatus, onResult, getIndex, getContext
+		this.timer = null; this.busy = false; this.paused = false
+		this.prev = null; this.lock = null; this.changed = 0; this.lastTop = null; this.misses = 0
+	}
+	caps() { return this.track?.getCapabilities?.() ?? {} }
+
+	async start(deviceId) {
+		if (!navigator.mediaDevices?.getUserMedia) throw new Error('no camera')
+		this.stopStream()
+		const video = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }
+		this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...video, width: { ideal: 2560 }, height: { ideal: 1440 } } })
+		this.track = this.stream.getVideoTracks()[0]
+		this.video.srcObject = this.stream
+		await this.video.play()
+		await this.focusContinuous()
+		this.running = true
+		this.schedule(400)
+	}
+	stopStream() { this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null; this.track = null }
+	stop() { this.running = false; clearTimeout(this.timer); this.stopStream() }
+	pause() { this.paused = true }
+	resume({ unlock = false } = {}) { if (unlock) this.lock = null; this.paused = false; this.lastTop = null }
+
+	/** Back cameras (needs camera permission first, for the labels). */
+	async cameras() {
+		const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput')
+		const back = all.filter((d) => /back|rear|arri|environment|0, facing back/i.test(d.label))
+		return back.length ? back : all
+	}
+	async focusContinuous() {
+		const modes = this.caps().focusMode ?? []
+		if (modes.includes('continuous')) await this.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {})
+	}
+	/** Tap to focus at (x, y), fractions of the picture. Not every phone supports it. */
+	async focusAt(x, y) {
+		const caps = this.caps()
+		try {
+			const c = { pointsOfInterest: [{ x, y }] }
+			if ((caps.focusMode ?? []).includes('single-shot')) c.focusMode = 'single-shot'
+			await this.track.applyConstraints({ advanced: [c] })
+			setTimeout(() => this.focusContinuous(), 2500)
+			return true
+		} catch { return false }
+	}
+	async setZoom(z) { await this.track?.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {}) }
+	async setTorch(on) { await this.track?.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}) }
+
+	schedule(ms = 300) { clearTimeout(this.timer); if (this.running) this.timer = setTimeout(() => this.tick(), ms) }
+
+	async tick() {
+		if (!this.running) return
+		if (this.paused || this.busy || !this.video.videoWidth || document.hidden) return this.schedule()
+		const g = GAMES[this.getContext().game]
+		const card = cropToGuide(this.video, this.container, this.guide)
+		const th = thumb(card)
+		const moving = diff(th, this.prev) > 9
+		this.prev = th
+		if (this.lock) {
+			// Wait for the next card: the picture must clearly change for two frames in a row
+			this.changed = diff(th, this.lock) > 18 ? this.changed + 1 : 0
+			if (this.changed >= 2) { this.lock = null; this.changed = 0; this.lastTop = null }
+			else { this.onStatus('next'); return this.schedule() }
+		}
+		if (moving) { this.onStatus('hold'); return this.schedule() }
+		const sharp = sharpness(card, g.ocr.code[0])
+		if (sharp < 6) { this.onStatus('blur'); return this.schedule(450) }
+		this.busy = true
+		this.onStatus('reading')
+		try {
+			const { game, lang } = this.getContext()
+			const index = await this.getIndex()
+			const r = await readCard(card, game, lang, index)
+			const top = r.results[0]
+			if (!top) {
+				this.misses++
+				this.onStatus(this.misses >= 3 && sharp < 60 ? 'blur' : 'looking')
+				this.lastTop = null
+			} else if (r.strong || (this.lastTop === top.card.i && top.score >= 1.8)) {
+				this.misses = 0; this.lastTop = null
+				this.lock = th
+				await this.onResult({ ...r, picture: card })
+			} else {
+				this.lastTop = top.card.i
+				this.onStatus('looking')
+			}
+		} catch (e) {
+			console.warn(e)
+		} finally {
+			this.busy = false
+			this.schedule()
+		}
+	}
 }

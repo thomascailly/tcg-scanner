@@ -144,7 +144,9 @@ export function matchCard(parsed, nameText, lang, index, limit = 6) {
 	if (codeRegion === 'ja') useLang = 'ja'
 	else if (parsed.lang && lang !== 'ja') useLang = parsed.lang
 	else if (codeRegion === 'intl' && lang === 'ja') useLang = 'en'
-	const table = cards[useLang]
+	// Pokémon FR and EN cards share their ids: if only one catalog is loaded, it can answer for both
+	const sameIds = useLang !== 'ja' && lang !== 'ja'
+	const table = cards[useLang] ?? (sameIds ? cards[lang] : null)
 	if (!table) return []
 	const found = new Map()
 	const add = (card, score, why) => {
@@ -178,5 +180,165 @@ export function matchCard(parsed, nameText, lang, index, limit = 6) {
 		for (const r of list) r.score += 1.5 * nameScore(r.card.n, nameText)
 	}
 	list.sort((a, b) => b.score - a.score || (sets[b.card.s].d ?? '').localeCompare(sets[a.card.s].d ?? ''))
+	return list.filter((r) => r.score >= 1).slice(0, limit)
+}
+
+// ---------------------------------------------------------------------------
+// Shared: name lookup by fuzzy match, with a 2-letter prefix filter to stay fast on large catalogs
+export function buildNameIndex(cards) {
+	const names = new Map(), byPrefix = new Map()
+	for (const c of cards) {
+		const k = fold(c.n)
+		if (!k) continue
+		if (!names.has(k)) {
+			names.set(k, [])
+			const p = k.slice(0, 2)
+			if (!byPrefix.has(p)) byPrefix.set(p, [])
+			byPrefix.get(p).push(k)
+		}
+		names.get(k).push(c)
+	}
+	return { names, byPrefix }
+}
+export function nameLookup(nameText, nidx, minScore = 0.72) {
+	const words = fold(nameText).split(' ').filter((w) => w && !STOP.has(w))
+	const out = []
+	const tried = new Set()
+	for (let i = 0; i < words.length; i++) {
+		const p = words[i].slice(0, 2)
+		if (tried.has(p)) continue
+		tried.add(p)
+		for (const k of nidx.byPrefix.get(p) ?? []) {
+			const s = nameScore(k, words.slice(i).join(' '))
+			if (s >= minScore) out.push([k, s])
+		}
+	}
+	out.sort((a, b) => b[1] - a[1])
+	return out.slice(0, 3).flatMap(([k, s]) => nidx.names.get(k).map((card) => [card, s]))
+}
+
+// ---------------------------------------------------------------------------
+// Magic: The Gathering
+// Bottom-left collector line, e.g. "123/281 R" + "DMU • EN" (2015-2022) or "0123 R" + "DMU • FR" (2023+)
+const mtgNum = (n) => String(n ?? '').toLowerCase().replace(/^0+(?=\d)/, '')
+export function parseMtgText(text) {
+	const raw = String(text ?? '').toUpperCase().replace(/[\u2215\u2044\\]/g, '/')
+	const out = { num: null, total: null, codes: [], lang: null }
+	const fr = raw.match(/\b([0-9OIL]{1,4}[A-Z]?)\s*\/\s*([0-9OIL]{2,4})\b/)
+	if (fr) { out.num = fixDigits(fr[1].replace(/[A-Z]$/, (x) => (/[OIL]/.test(x) ? fixDigits(x) : x))); out.total = Number(fixDigits(fr[2])) }
+	if (!out.num) {
+		const m = raw.match(/\b([0-9OIL]{3,4})\s+[CURMSLTPB]\b/)
+		if (m) out.num = fixDigits(m[1])
+	}
+	for (const tok of raw.split(/[^A-Z0-9]+/)) {
+		if (!tok) continue
+		if (!out.lang && ({ EN: 'en', FR: 'fr', DE: 'en', IT: 'en', ES: 'en', SP: 'en', PT: 'en', JA: 'en', JP: 'en' })[tok]) out.lang = tok === 'FR' ? 'fr' : 'en'
+		if (/^[A-Z0-9]{3,5}$/.test(tok) && /[A-Z]/.test(tok)) out.codes.push(tok)
+	}
+	if (out.num) out.num = mtgNum(out.num)
+	return out
+}
+export function buildMtgIndex(sets, catalogs) {
+	const byCode = new Map()
+	sets.forEach((s, i) => byCode.set(s.id.toUpperCase(), i))
+	const cards = {}, names = {}
+	for (const [lang, cat] of Object.entries(catalogs)) {
+		const m = new Map()
+		for (const c of cat) {
+			if (!m.has(c.s)) m.set(c.s, new Map())
+			const k = mtgNum(c.l)
+			const b = m.get(c.s)
+			if (!b.has(k)) b.set(k, [])
+			b.get(k).push(c)
+		}
+		cards[lang] = m
+		names[lang] = buildNameIndex(cat)
+	}
+	return { sets, byCode, cards, names }
+}
+export function matchMtg(parsed, nameText, lang, index, limit = 6) {
+	const useLang = parsed.lang && index.cards[parsed.lang] ? parsed.lang : (index.cards[lang] ? lang : Object.keys(index.cards)[0])
+	const table = index.cards[useLang]
+	const found = new Map()
+	const add = (card, score, why) => { const p = found.get(card.i); if (!p || p.score < score) found.set(card.i, { card, lang: useLang, score, why }) }
+	if (parsed.num) {
+		for (const code of parsed.codes) {
+			const si = index.byCode.get(code)
+			if (si == null) continue
+			for (const c of table.get(si)?.get(parsed.num) ?? []) add(c, 3, 'code+number')
+		}
+	}
+	let list = [...found.values()]
+	if (nameText && fold(nameText).length >= 3) {
+		if (!list.length) {
+			const byName = nameLookup(nameText, index.names[useLang])
+			list = byName.map(([card, s]) => ({ card, lang: useLang, score: 0.5 + s, why: 'name' }))
+			// Same name, several printings: the set code read on the card picks one
+			for (const r of list) if (parsed.codes.includes(index.sets[r.card.s].id.toUpperCase())) r.score += 1
+		} else {
+			for (const r of list) r.score += 1.5 * nameScore(r.card.n, nameText)
+		}
+	}
+	list.sort((a, b) => b.score - a.score || (index.sets[b.card.s].d ?? '').localeCompare(index.sets[a.card.s].d ?? ''))
+	return list.filter((r) => r.score >= 1).slice(0, limit)
+}
+
+// ---------------------------------------------------------------------------
+// Yu-Gi-Oh!: printing code under the artwork, e.g. "LOB-FR119", "MRL-F129", "RA01-EN079"; 8-digit passcode bottom-left
+const YGO_REGION = /^(EN|FR|DE|IT|PT|SP|ES|JP|KR|AE|E|F|G|I|S|P)/
+export function codeKey(code) {
+	const m = String(code).toUpperCase().match(/^([A-Z0-9]+)-(EN|FR|DE|IT|PT|SP|ES|JP|KR|AE|E|F|G|I|S|P)?([A-Z]?\d+)$/)
+	return m ? `${m[1]}-${m[3].replace(/^([A-Z]?)0*(\d)/, '$1$2')}` : String(code).toUpperCase()
+}
+export function parseYgoText(text) {
+	const raw = String(text ?? '').toUpperCase().replace(/[–—_]/g, '-')
+	const out = { key: null, region: null, lang: null, passcode: null }
+	const m = raw.match(/\b([A-Z0-9]{2,5})\s*-\s*([A-Z]{0,2})\s*([A-Z]?[0-9OIL]{2,3})\b/)
+	if (m) {
+		let region = m[2]
+		let num = m[3]
+		if (region && !YGO_REGION.test(region)) { num = region.slice(-1) + num; region = region.slice(0, -1) }
+		// "I19" is "119" misread; real letter prefixes (S01, B26) are kept
+		num = num.replace(/^[OIL](?=[0-9OIL]{2}$)/, (c) => DIGIT_FIX[c]).replace(/^([A-Z]?)([0-9OIL]+)$/, (_, a, b) => a + fixDigits(b))
+		out.region = region || null
+		out.key = codeKey(`${m[1]}-${region ?? ''}${num}`)
+		out.lang = /^(FR|F)$/.test(region) ? 'fr' : region ? 'en' : null
+	}
+	const p = raw.replace(/[OIL]/g, (c) => DIGIT_FIX[c]).match(/\b(\d{8})\b/)
+	if (p) out.passcode = Number(p[1])
+	return out
+}
+export function buildYgoIndex(catalogs) {
+	const byKey = {}, byPass = {}, names = {}
+	for (const [lang, cat] of Object.entries(catalogs)) {
+		const k = new Map(), p = new Map()
+		for (const c of cat) {
+			const key = codeKey(c.l)
+			if (!k.has(key)) k.set(key, [])
+			k.get(key).push(c)
+			if (c.pc) { if (!p.has(c.pc)) p.set(c.pc, []); p.get(c.pc).push(c) }
+		}
+		byKey[lang] = k; byPass[lang] = p; names[lang] = buildNameIndex(cat)
+	}
+	return { byKey, byPass, names }
+}
+export function matchYgo(parsed, nameText, lang, index, sets, limit = 6) {
+	const useLang = parsed.lang && index.byKey[parsed.lang] ? parsed.lang : (index.byKey[lang] ? lang : 'en')
+	const found = new Map()
+	const add = (card, score, why) => { const p = found.get(card.i); if (!p || p.score < score) found.set(card.i, { card, lang: useLang, score, why }) }
+	if (parsed.key) {
+		// O and 0 look alike in set prefixes (RA01 / RAO1): try both
+		const [pre, num] = parsed.key.split('-')
+		for (const k of new Set([parsed.key, pre.replace(/O/g, '0') + '-' + num, pre.replace(/0/g, 'O') + '-' + num])) {
+			for (const c of index.byKey[useLang].get(k) ?? []) add(c, 3, 'code')
+		}
+	}
+	if (parsed.passcode) for (const c of index.byPass[useLang].get(parsed.passcode) ?? []) add(c, found.size ? 0 : 2, 'passcode')
+	let list = [...found.values()]
+	if (nameText && fold(nameText).length >= 3) {
+		if (!list.length) list = nameLookup(nameText, index.names[useLang]).map(([card, s]) => ({ card, lang: useLang, score: 0.5 + s, why: 'name' }))
+		else for (const r of list) r.score += 1.5 * nameScore(r.card.n, nameText)
+	}
+	list.sort((a, b) => b.score - a.score || (sets?.[b.card.s]?.d ?? '').localeCompare(sets?.[a.card.s]?.d ?? ''))
 	return list.filter((r) => r.score >= 1).slice(0, limit)
 }

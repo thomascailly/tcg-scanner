@@ -10,6 +10,7 @@
 //    non consommable « remove_ads » à 5 €, vérifié au démarrage (restauré automatiquement par Google).
 import { CONFIG } from './config.js'
 import { settings } from './store.js'
+import { t } from './i18n.js'
 
 const $ad = () => document.getElementById('ad')
 
@@ -52,17 +53,17 @@ function showSimulatedAd() {
 		const el = $ad()
 		let left = CONFIG.adSkipSeconds
 		el.innerHTML = `
-			<button class="btn skip" disabled>Passer dans ${left} s</button>
-			<div class="creative"><div>Ton annonce ici<br><small style="font-size:15px;font-weight:600">Publicité simulée (prototype)</small></div></div>
-			<p class="small" style="text-align:center;color:#c9d2e6;margin:0">Une publicité toutes les ${CONFIG.adEveryScans} cartes scannées. Supprime-les définitivement pour ${CONFIG.premiumPrice} dans Réglages.</p>`
+			<button class="btn skip" disabled>${t('ad.skipIn', { s: left })}</button>
+			<div class="creative"><div><b>${t('ad.placeholder')}</b><span>${t('ad.sim')}</span></div></div>
+			<p class="small">${t('ad.rule', { n: CONFIG.adEveryScans, price: CONFIG.premiumPrice })}</p>`
 		el.hidden = false
 		const btn = el.querySelector('.skip')
 		btn.focus()
 		const timer = setInterval(() => {
 			left--
-			if (left > 0) { btn.textContent = `Passer dans ${left} s`; return }
+			if (left > 0) { btn.textContent = t('ad.skipIn', { s: left }); return }
 			clearInterval(timer)
-			btn.disabled = false; btn.textContent = 'Passer ›'; btn.focus()
+			btn.disabled = false; btn.textContent = t('ad.skip'); btn.focus()
 		}, 1000)
 		btn.onclick = () => { el.hidden = true; el.innerHTML = ''; resolve() }
 	})

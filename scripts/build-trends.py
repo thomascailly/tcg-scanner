@@ -37,7 +37,7 @@ POKEMON_CHASE = {'Ultra Rare', 'Secret Rare', 'Illustration rare', 'Special illu
 # Rareté « recherchée », rareté commune, variante spéciale (reverse, foil, 1re édition) selon le jeu
 RULES = {
     'pokemon': (lambda r: r in POKEMON_CHASE, lambda r: r in {'Common', 'Uncommon', 'None'}, lambda v: v == 'reverse'),
-    'mtg': (lambda r: r in {'mythic', 'special', 'bonus'}, lambda r: r in {'common', 'uncommon'}, lambda v: v in ('foil', 'etched')),
+    'mtg': (lambda r: r in {'m', 's', 'b', 'mythic', 'special', 'bonus'}, lambda r: r in {'c', 'u', 'common', 'uncommon'}, lambda v: v in ('foil', 'etched')),
     'yugioh': (lambda r: any(k in (r or '') for k in ('Secret', 'Ultimate', 'Ghost', 'Starlight', 'Collector', 'Quarter Century', 'Prismatic', 'Platinum')),
                lambda r: (r or '').startswith(('Common', 'Short Print')), lambda v: v.startswith('1st')),
 }

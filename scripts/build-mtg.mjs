@@ -12,6 +12,7 @@ import { createReadStream, readFileSync, writeFileSync, mkdirSync, existsSync } 
 import { createGunzip } from 'node:zlib'
 import { join } from 'node:path'
 import readline from 'node:readline'
+import { despike } from './despike.mjs'
 
 const [ALL, SETS, RB, OUT = 'build/data/mtg'] = process.argv.slice(2)
 mkdirSync(join(OUT, 'history'), { recursive: true })
@@ -20,7 +21,6 @@ const today = Math.floor(Date.now() / 86400000)
 // Physical cards only: no tokens, art cards, digital-only or oversized products
 const SKIP_SET_TYPES = new Set(['token', 'memorabilia', 'minigame', 'alchemy', 'treasure_chest', 'vanguard'])
 const SKIP_LAYOUTS = new Set(['token', 'double_faced_token', 'emblem', 'art_series', 'scheme', 'planar', 'vanguard'])
-const FINISH = { nonfoil: 'normal', foil: 'foil', etched: 'etched' }
 
 const setsApi = JSON.parse(readFileSync(SETS, 'utf8')).data
 const sets = []
@@ -46,20 +46,15 @@ for await (let line of lines) {
 	const faces = c.card_faces ?? []
 	const imgId = c.image_uris ? c.id : (faces[0]?.image_uris ? c.id : null)
 	if (c.lang === 'en') {
-		const v = (c.finishes ?? ['nonfoil']).map((f) => {
-			const o = { t: FINISH[f] ?? f }
-			const tp = f === 'etched' ? c.tcgplayer_etched_id : c.tcgplayer_id
-			if (tp) o.tp = tp
-			if (c.cardmarket_id) o.cm = c.cardmarket_id
-			return o
-		})
-		en.set(key, {
-			i: key, s: setIdx.get(c.set), l: c.collector_number, n: c.name, r: c.rarity, il: c.artist,
-			v, im: imgId, p: c.prices ?? {},
-		})
+		// Compact entry (~100k printings): rarity as one letter, finishes as letters, image id without dashes
+		const finishes = (c.finishes ?? ['nonfoil']).map((f) => ({ nonfoil: 'n', foil: 'f', etched: 'e' })[f] ?? '').join('')
+		const card = { i: key, s: setIdx.get(c.set), l: c.collector_number, n: c.name, r: (c.rarity ?? '?')[0], v: finishes || 'n', p: c.prices ?? {} }
+		if (imgId) card.im = imgId.replace(/-/g, '')
+		if (c.tcgplayer_id) card.tp = c.tcgplayer_id
+		en.set(key, card)
 	} else {
 		const name = c.printed_name ?? (faces.length ? faces.map((f) => f.printed_name ?? f.name).join(' // ') : null)
-		fr.set(key, { n: name, im: imgId })
+		fr.set(key, { n: name, im: imgId?.replace(/-/g, '') })
 	}
 	if (n % 100000 === 0) process.stdout.write(`\r${n} cartes lues`)
 }
@@ -97,11 +92,12 @@ for (const card of catEn) {
 	const entry = b.rb?.cards?.[String(card.l).toLowerCase()]
 	if (!entry) continue
 	let any = false
-	for (const v of card.v) {
-		const s = entry[RB_VARIANT[v.t]]
+	for (const ch of card.v) {
+		const vt = { n: 'normal', f: 'foil', e: 'etched' }[ch]
+		const s = despike(entry[RB_VARIANT[vt]])
 		if (!s?.length) continue
 		let prev = 0
-		;(b.out[card.l] ??= {})[v.t] = { d: s.map(([d]) => { const x = d - prev; prev = d; return x }), p: s.map(([, x]) => Math.round(x * 100)) }
+		;(b.out[card.l] ??= {})[vt] = { d: s.map(([d]) => { const x = d - prev; prev = d; return x }), p: s.map(([, x]) => Math.round(x * 100)) }
 		any = true
 	}
 	if (any) withHist++

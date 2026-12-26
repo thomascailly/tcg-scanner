@@ -1,7 +1,7 @@
-name: APK Android de test
+name: Android test APK
 
-# Lancement manuel : onglet Actions > « APK Android de test » > Run workflow.
-# L'APK (version debug, non signée pour le Play Store) se télécharge en bas de la page du run.
+# Manual run: Actions tab > "Android test APK" > Run workflow.
+# The APK (debug build, not signed for the Play Store) is downloaded at the bottom of the run page.
 on:
   workflow_dispatch:
 
@@ -20,16 +20,16 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm ci
-      - name: Créer le projet Android à partir de l'appli web
+      - name: Create the Android project from the web app
         run: |
           rm -f app/data
           npx cap add android
           npx cap sync android
-      - name: Autoriser la caméra
+      - name: Allow the camera
         run: |
           sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />#' android/app/src/main/AndroidManifest.xml
           grep -n "CAMERA" android/app/src/main/AndroidManifest.xml
-      - name: Compiler
+      - name: Build
         run: cd android && ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
