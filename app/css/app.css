@@ -161,7 +161,6 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 .camtools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 10px 0 0 }
 .tool { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--s1); font-size: 14px; font-weight: 600 }
 .tool[aria-pressed=true] { background: var(--ink); color: var(--bg) }
-.tool.zoom input { width: 120px; accent-color: var(--gold) }
 #hint { text-align: center }
 /* The proposal sits right above the tab bar so it is seen without scrolling; the camera waits behind it */
 .proposal {

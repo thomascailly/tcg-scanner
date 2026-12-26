@@ -220,7 +220,6 @@ export class Scanner {
 			return true
 		} catch { return false }
 	}
-	async setZoom(z) { await this.track?.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {}) }
 	async setTorch(on) { await this.track?.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}) }
 
 	schedule(ms = 300) { clearTimeout(this.timer); if (this.running) this.timer = setTimeout(() => this.tick(), ms) }

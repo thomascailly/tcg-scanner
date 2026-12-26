@@ -404,7 +404,6 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			</div>
 			<div class="camtools">
 				<button class="tool" id="lens" hidden>${t('scan.lens')}</button>
-				<label class="tool zoom" id="zoomw" hidden>${t('scan.zoom')} <input id="zoom" type="range" min="1" max="1" step="0.1" value="1"></label>
 				<button class="tool" id="torch" hidden aria-pressed="false">${t('scan.torch')}</button>
 				<label class="tool" for="photo">${t('scan.photo')}</label><input id="photo" type="file" accept="image/*" hidden>
 			</div>
@@ -484,22 +483,14 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 				const next = cams[(i + 1) % cams.length]
 				settings.set('camera', next.deviceId)
 				await scanner.start(next.deviceId)
-				setupZoomTorch(scanner)
+				setupTorch(scanner)
 				toast(`${t('scan.lens')} ${((i + 1) % cams.length) + 1}/${cams.length}`)
 			}
 		}
-		setupZoomTorch(scanner)
+		setupTorch(scanner)
 	}
-	function setupZoomTorch(scanner) {
+	function setupTorch(scanner) {
 		const caps = scanner.caps()
-		const zw = $('#zoomw'), z = $('#zoom')
-		if (caps.zoom && caps.zoom.max > caps.zoom.min) {
-			zw.hidden = false
-			z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 8); z.step = caps.zoom.step || 0.1
-			z.value = settings.get('zoom', caps.zoom.min)
-			scanner.setZoom(Number(z.value))
-			z.oninput = () => { scanner.setZoom(Number(z.value)); settings.set('zoom', Number(z.value)) }
-		} else zw.hidden = true
 		const tb = $('#torch')
 		tb.hidden = !caps.torch
 		tb.onclick = async () => { const on = tb.getAttribute('aria-pressed') !== 'true'; await scanner.setTorch(on); tb.setAttribute('aria-pressed', String(on)) }

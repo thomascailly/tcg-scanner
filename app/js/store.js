@@ -115,6 +115,9 @@ export const store = {
 }
 
 // Réglages légers (langue, compteurs) : localStorage suffit
+// The camera zoom setting was removed: forget a value saved by an earlier version
+try { localStorage.removeItem('ct.zoom') } catch { /* stockage désactivé */ }
+
 export const settings = {
 	get(k, def) { try { const v = localStorage.getItem('ct.' + k); return v == null ? def : JSON.parse(v) } catch { return def } },
 	set(k, v) { try { localStorage.setItem('ct.' + k, JSON.stringify(v)) } catch { /* stockage plein ou désactivé */ } },
