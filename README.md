@@ -9,9 +9,9 @@ Appli web installable sur téléphone, prévue pour devenir une appli Android (C
 | --- | --- |
 | Recherche : colonne des sagas à gauche, onglets Dernières sorties / thèmes / Tendances, page d'extension triée (numéro, prix, nom ; langue) | ✅ |
 | Recherche par nom, extension ou numéro (`6/165`, `LOB-FR119`, `OP01-001`) | ✅ |
-| Scan caméra en continu, mode Auto ou Avec vérification, un panier à valider à la fin (classeur choisi par ligne) | ✅ (Tesseract, sur le téléphone) |
+| Scan caméra en continu, jeu et langue reconnus sur la carte, mode Auto ou Avec vérification (langue modifiable), un panier à valider à la fin (classeur et langue par ligne) | ✅ (Tesseract, sur le téléphone) |
 | Base vérifiée à chaque ouverture du scanner (rechargée si le job de nuit a publié une version plus récente) | ✅ |
-| Profil : nom du compte, valeur totale des collections, répartition par saga | ✅ (local en attendant les comptes) |
+| Nom du compte demandé au premier lancement ; profil avec valeur totale des collections, répartition par saga | ✅ (local en attendant les comptes) |
 | Cote : Cardmarket (€) si disponible, sinon TCGplayer converti au taux BCE | ✅ (Cardmarket dès le premier job de nuit) |
 | Historique des prix depuis février 2024 (cartes EN/FR et JA) | ✅ |
 | Probabilité de baisse ou de hausse de plus de 10 % en 30 jours | ✅ (modèle testé sur 2026) |
@@ -57,6 +57,10 @@ npm run data        # ~5 min : sources + catalogue + historique + modèle
 npm run dev         # http://localhost:8080
 npm test            # tests de reconnaissance + test de bout en bout (Chrome)
 ```
+
+## Direction artistique
+
+Couleurs, typographie, formes et logo : voir [docs/DESIGN.md](docs/DESIGN.md). Icônes regénérées depuis `app/icons/logo.svg` par `python3 scripts/render-icons.py`.
 
 ## Appli Android (APK)
 

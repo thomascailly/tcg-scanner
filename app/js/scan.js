@@ -6,6 +6,7 @@
 // for the picture to change (next card) before reading again.
 import { CONFIG } from './config.js'
 import { GAMES } from './games.js'
+import { guessGame } from './ocr-match.js'
 
 const CODE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&-• '
 let worker = null, workerPromise = null
@@ -168,32 +169,73 @@ export async function readCard(card, game, lang, index) {
 		texts.name = (await w.recognize(strip(card, g.ocr.name))).data.text
 		results = g.match(parsed, texts.name, lang, index)
 	}
-	const top = results[0]
-	const strong = !!top && top.score >= 3 && !(results[1] && results[1].score >= top.score - 0.3)
-	return { texts, parsed, results, strong }
+	return { texts, parsed, results, strong: isStrong(results) }
+}
+
+// ---------- which game is it? (guessGame in ocr-match.js) ----------
+export const BOTTOM = [0.86, 0.995, 0, 1]
+async function readGame(card, game, ctx) {
+	let index = await ctx.getIndex(game)
+	const r = { ...(await readCard(card, game, ctx.lang(game), index)), game }
+	// A Japanese Pokémon set code: its catalog is loaded only when such a card shows up
+	if (game === 'pokemon' && !r.results.length && !index.cards.ja && (r.parsed.codes ?? []).some((c) => (index.byCode.get(c) ?? []).some((i) => index.sets[i].rg === 'ja'))) {
+		ctx.onStatus?.('catalog', game)
+		index = await ctx.getIndex(game, { ja: true })
+		r.results = GAMES.pokemon.match(r.parsed, r.texts.name ?? '', 'ja', index)
+		r.strong = isStrong(r.results)
+	}
+	return r
+}
+const isStrong = (results) => !!results[0] && results[0].score >= 3 && !(results[1] && results[1].score >= results[0].score - 0.3)
+
+export async function readAny(card, ctx) {
+	let first = null
+	if (ctx.sticky) {
+		first = await readGame(card, ctx.sticky, ctx)
+		if (first.results[0]?.score >= 3) return first
+	}
+	const w = await getOcr()
+	await w.setParameters({ tessedit_pageseg_mode: '6', tessedit_char_whitelist: CODE_CHARS })
+	const texts = { bottom: (await w.recognize(strip(card, BOTTOM))).data.text }
+	// A bright text box next to the printed line can fool the global threshold: local threshold then
+	if ((texts.bottom.match(/[A-Z0-9]/gi) ?? []).length < 4) texts.bottom += '\n' + (await w.recognize(strip(card, BOTTOM, 'adaptive'))).data.text
+	if (!/(OP|EB|ST|PRB)\s?\d{2}\s?-|\d\s*\/\s*\d/.test(texts.bottom.toUpperCase())) texts.mid = (await w.recognize(strip(card, GAMES.yugioh.ocr.code[0], 'adaptive'))).data.text
+	const guesses = guessGame(texts, ctx.codeSets, ctx.sticky).filter((x) => x.game !== ctx.sticky && x.score >= 1.5)
+	for (const { game } of guesses.slice(0, 1)) {
+		ctx.onStatus?.('catalog', game)
+		const r = await readGame(card, game, ctx)
+		ctx.onStatus?.('reading')
+		if (r.results.length && (!first?.results.length || r.results[0].score > first.results[0].score)) return r
+	}
+	return first ?? { texts, parsed: {}, results: [], strong: false, game: null }
 }
 
 // ---------- the scanner ----------
 export class Scanner {
 	constructor(opts) {
-		Object.assign(this, opts)   // video, container, guide, onStatus, onResult, getIndex, getContext
+		Object.assign(this, opts)   // video, container, guide, onStatus, onResult, getContext (see readAny)
 		this.timer = null; this.busy = false; this.paused = false
 		this.prev = null; this.lock = null; this.changed = 0; this.lastTop = null; this.misses = 0
 	}
 	caps() { return this.track?.getCapabilities?.() ?? {} }
 
-	async start(deviceId) {
+	/** Opens the camera (the reading loop starts with run()). plain: the simplest request, for phones that refuse the size asked. */
+	async start(deviceId, { plain = false } = {}) {
 		if (!navigator.mediaDevices?.getUserMedia) throw new Error('no camera')
 		this.stopStream()
-		const video = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }
-		this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { ...video, width: { ideal: 2560 }, height: { ideal: 1440 } } })
+		const video = plain ? { facingMode: 'environment' }
+			: { ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }), width: { ideal: 2560 }, height: { ideal: 1440 } }
+		try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video }) }
+		catch (e) {
+			if (!plain || e?.name === 'NotAllowedError') throw e
+			this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true })
+		}
 		this.track = this.stream.getVideoTracks()[0]
 		this.video.srcObject = this.stream
-		await this.video.play()
+		await this.video.play().catch(() => {})   // autoplay + muted: plays anyway once the stream is attached
 		await this.focusContinuous()
-		this.running = true
-		this.schedule(400)
 	}
+	run() { if (this.running) return; this.running = true; this.schedule(400) }
 	stopStream() { this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null; this.track = null }
 	stop() { this.running = false; clearTimeout(this.timer); this.stopStream() }
 	pause() { this.paused = true }
@@ -228,7 +270,6 @@ export class Scanner {
 		if (!this.running) return
 		if (this.paused || this.busy || !this.video.videoWidth || document.hidden) return this.schedule()
 		if (!this.guide.isConnected || !this.guide.getBoundingClientRect().width) return this.schedule()
-		const g = GAMES[this.getContext().game]
 		let card
 		try { card = cropToGuide(this.video, this.container, this.guide) } catch { return this.schedule() }
 		if (!card.width || !card.height) return this.schedule()
@@ -242,25 +283,23 @@ export class Scanner {
 			else { this.onStatus('next'); return this.schedule() }
 		}
 		if (moving) { this.onStatus('hold'); return this.schedule() }
-		const sharp = sharpness(card, g.ocr.code[0])
+		const sharp = sharpness(card, BOTTOM)
 		if (sharp < 6) { this.onStatus('blur'); return this.schedule(450) }
 		this.busy = true
 		this.onStatus('reading')
 		try {
-			const { game, lang } = this.getContext()
-			const index = await this.getIndex()
-			const r = await readCard(card, game, lang, index)
+			const r = await readAny(card, this.getContext())
 			const top = r.results[0]
 			if (!top) {
 				this.misses++
 				this.onStatus(this.misses >= 3 && sharp < 60 ? 'blur' : 'looking')
 				this.lastTop = null
-			} else if (r.strong || (this.lastTop === top.card.i && top.score >= 1.8)) {
+			} else if (r.strong || (this.lastTop === r.game + top.card.i && top.score >= 1.8)) {
 				this.misses = 0; this.lastTop = null
 				this.lock = th
 				await this.onResult({ ...r, picture: card })
 			} else {
-				this.lastTop = top.card.i
+				this.lastTop = r.game + top.card.i
 				this.onStatus('looking')
 			}
 		} catch (e) {

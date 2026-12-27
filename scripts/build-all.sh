@@ -79,4 +79,6 @@ node -e "
 const fs=require('fs');const p='$OUT/meta.json';const m=fs.existsSync(p)?JSON.parse(fs.readFileSync(p)):{usdPerEur:1.0704,rateDate:'2026-12-18'};
 if(fs.existsSync('$CACHE/ecb.xml')){const x=fs.readFileSync('$CACHE/ecb.xml','utf8');const r=x.match(/currency=['\"]USD['\"]\s+rate=['\"]([\d.]+)/);const t=x.match(/time=['\"](\d{4}-\d{2}-\d{2})/);if(r){m.usdPerEur=+r[1];m.rateDate=t?.[1]??m.rateDate}}
 m.built=new Date().toISOString();m.games='$GAMES'.split(' ');fs.writeFileSync(p,JSON.stringify(m,null,1));console.log('meta',JSON.stringify(m))"
+# Three cards per game for the home page
+node scripts/build-showcase.mjs "$OUT"
 du -sh "$OUT"/* | sort -h

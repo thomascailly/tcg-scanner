@@ -390,3 +390,44 @@ export function matchOp(parsed, nameText, lang, index, limit = 6) {
 	list.sort((a, b) => b.score - a.score)
 	return list.filter((r) => r.score >= 1).slice(0, limit)
 }
+
+// ---------------------------------------------------------------------------
+// Which game is it? The bottom of the card says it for three games (Pokémon and Magic: set code and
+// number bottom left; One Piece: code bottom right); Yu-Gi-Oh! has its code under the artwork.
+// The copyright line helps too.
+const HINTS = [
+	['pokemon', /NINTENDO|POK[EÉ]MON|CREATURES|GAME ?FREAK/],
+	['mtg', /WIZARDS|COAST|WOTC/],
+	['yugioh', /KONAMI|TAKAHASHI/],
+	['onepiece', /EIICHIRO|SHUEISHA|BANDAI/],
+]
+
+/**
+ * Scores each game from the text read at the bottom of the card and under the artwork.
+ * codeSets: set codes of Pokémon and Magic (upper case), to tell the two apart.
+ */
+export function guessGame(texts, codeSets = {}, sticky = null) {
+	const bottom = String(texts.bottom ?? '').toUpperCase(), mid = String(texts.mid ?? '').toUpperCase()
+	const score = { pokemon: 0, mtg: 0, yugioh: 0, onepiece: 0 }
+	if (parseOpText(bottom).key) score.onepiece += 3
+	const ygo = parseYgoText(mid)
+	if (ygo.key) score.yugioh += ygo.region ? 3 : 1.5
+	if (parseYgoText(bottom).passcode) score.yugioh += 1.5
+	const pk = parseCardText(bottom)
+	if (pk.codes.some((c) => codeSets.pokemon?.has(c))) score.pokemon += 1.5
+	if (pk.num && pk.total) score.pokemon += 0.8
+	if (pk.promo) score.pokemon += 1
+	const mtg = parseMtgText(bottom)
+	if (mtg.codes.some((c) => codeSets.mtg?.has(c))) score.mtg += 1.5
+	if (mtg.num && !mtg.total) score.mtg += 1    // "0123 R": the collector line since 2023
+	if (/•/.test(bottom)) score.mtg += 0.5
+	for (const [g, re] of HINTS) if (re.test(bottom)) score[g] += 2
+	if (sticky && score[sticky] > 0) score[sticky] += 0.3
+	return Object.entries(score).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([game, v]) => ({ game, score: v }))
+}
+
+/**
+ * Reads a card of any game. The game of the previous card is tried first (piles are usually of one
+ * game); otherwise the bottom of the card and the Yu-Gi-Oh! band are read to guess the game.
+ * ctx: { sticky, lang(game), getIndex(game, parsed), codeSets, onStatus }
+ */

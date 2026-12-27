@@ -1,13 +1,13 @@
 {
 	"name": "Classeur TCG",
 	"short_name": "Classeur TCG",
-	"description": "Pokémon, Magic and Yu-Gi-Oh! card scanner, collection and prices",
+	"description": "Pokémon, Magic, Yu-Gi-Oh! and One Piece card scanner, collection and prices",
 	"start_url": "./",
 	"scope": "./",
 	"display": "standalone",
 	"orientation": "portrait",
-	"background_color": "#0e1014",
-	"theme_color": "#0e1014",
+	"background_color": "#16181f",
+	"theme_color": "#16181f",
 	"icons": [
 		{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
 		{ "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }

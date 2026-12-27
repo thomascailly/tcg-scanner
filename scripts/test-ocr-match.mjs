@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey, parseOpText, buildOpIndex, matchOp } from '../app/js/ocr-match.js'
+import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey, parseOpText, buildOpIndex, matchOp, guessGame } from '../app/js/ocr-match.js'
 import { existsSync } from 'node:fs'
 
 const DATA = process.argv[2] ?? 'build/data/pokemon'
@@ -135,5 +135,18 @@ if (OP && existsSync(join(OP, 'catalog-en.json'))) {
 		assert.ok(r.length && r[0].card.n === 'Trafalgar Law')
 	})
 }
+
+t('jeu deviné : un code et un numéro suffisent', () => {
+	const codes = { pokemon: new Set(['MEW', 'SVI', 'PAR']), mtg: new Set(['DMU', 'BLB', 'ONE']) }
+	const g = (bottom, mid = '') => guessGame({ bottom, mid }, codes)[0]?.game
+	assert.equal(g('G MEW FR 006/165'), 'pokemon')
+	assert.equal(g('©2023 Pokémon/Nintendo/Creatures/GAME FREAK 4/102'), 'pokemon')
+	assert.equal(g('0107 M\nDMU • FR  Illus. Ryan Pancoast'), 'mtg')
+	assert.equal(g('107/281 M\nDMU • EN'), 'mtg')
+	assert.equal(g('55144522 ©1996 KAZUKI TAKAHASHI', 'LOB-FR119'), 'yugioh')
+	assert.equal(g('', 'MRL-E129'), 'yugioh')
+	assert.equal(g('SR OP01-025 ©EIICHIRO ODA'), 'onepiece')
+	assert.equal(g('lorem ipsum'), undefined)
+})
 
 console.log(`\n${pass} tests réussis`)

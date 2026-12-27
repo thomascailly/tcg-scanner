@@ -9,6 +9,8 @@ export const CONFIG = {
 	adEveryScans: 30,      // at most one ad every 30 scanned cards…
 	adSkipSeconds: 5,      // …that can be skipped after 5 seconds (web simulation)
 	premiumPrice: '5,00 €',
-	ocrGzip: true,         // compressed OCR model (eng.traineddata.gz)
+	// OCR model: compressed on the web (eng.traineddata.gz). Android's packaging drops files ending in
+	// .gz from the APK, so the Android project gets it uncompressed (scripts/prepare-android.mjs).
+	ocrGzip: !native,
 	native,
 }

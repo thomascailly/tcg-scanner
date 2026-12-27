@@ -42,12 +42,18 @@ try:
         check('language choice on first launch', page.locator('#welcome [data-l]').count() == 2)
         page.screenshot(path=f'{SHOTS}/0-welcome.png')
         page.click('#welcome [data-l="fr"]')
+        page.wait_for_selector('#welcome #wn', timeout=5000)
+        check('account name asked right after the language', page.locator('#wgo').is_disabled())
+        page.fill('#wn', 'Totoo')
+        page.screenshot(path=f'{SHOTS}/0-name.png')
+        page.click('#wgo')
 
         # Browse: games column, "all games" page first
         page.wait_for_selector('.gametile', timeout=60000)
         check('French interface, Profile tab', page.locator('.tabs [data-tab=profile] span').inner_text() == 'Profil')
         check('games column: All + 4 games', page.locator('.rail a').count() == 5, page.locator('.rail').inner_text())
         check('all games page lists One Piece', 'One Piece' in page.locator('.gametiles').inner_text())
+        check('each game tile shows three cards', page.locator('.gametile').count() == 4 and page.locator('.gametile .fanimg').count() == 12)
         check('no card-language chips at the top', page.locator('[data-cl]').count() == 0)
         page.screenshot(path=f'{SHOTS}/1-all.png')
 
@@ -100,13 +106,18 @@ try:
         # Scanner, check mode: the fake camera films "Dracaufeu-ex  MEW FR 006/165"
         page.goto(URL + '#/scan')
         page.wait_for_function('document.querySelector("#cam video")?.videoWidth > 0', timeout=90000)
-        check('scanner: game choice with One Piece', page.locator('[data-sg]').count() == 4)
+        check('scanner: no game or card-language row', page.locator('[data-sg]').count() == 0 and page.locator('#clang').count() == 0)
         t0 = time.time()
         page.wait_for_selector('#proposal:not([hidden]) #pr-ok', timeout=120000)
         prop = page.locator('#proposal').inner_text()
-        check('check mode: card proposed without pressing anything', 'Dracaufeu-ex' in prop and 'FR' in prop, prop[:200])
+        check('check mode: card proposed without pressing anything', 'Dracaufeu-ex' in prop and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, prop[:200])
         print(f'    (recognized after {time.time()-t0:.1f} s)')
         page.screenshot(path=f'{SHOTS}/3-proposal.png', full_page=True)
+        page.click('#proposal [data-lang=en]')
+        page.wait_for_function("document.querySelector('#proposal b')?.textContent.startsWith('Charizard')", timeout=20000)
+        check('check mode: language changed from the proposal', page.locator('#proposal [data-lang=en][aria-pressed=true]').count() == 1)
+        page.click('#proposal [data-lang=fr]')
+        page.wait_for_function("document.querySelector('#proposal b')?.textContent === 'Dracaufeu-ex'", timeout=20000)
         page.click('#pr-ok')
         page.wait_for_selector('#recent [data-rm]', timeout=5000)
         check('check mode: card goes to the basket', cart_count(page) == 1 and page.locator('#cart-dot').inner_text() == '1')
@@ -128,35 +139,30 @@ try:
 
         # Imported photos always ask: old card without set code, Japanese card
         page.click('[data-mode=check]')
-        for f, expect, lang in (('card_old.jpg', 'Charizard', 'en'), ('card_ja.jpg', 'ピカチュウ', 'ja')):
-            page.select_option('#clang', lang)
+        for f, expect in (('card_old.jpg', 'Charizard'), ('card_ja.jpg', 'ピカチュウ')):
             page.set_input_files('#photo', os.path.join(ROOT, f))
             page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
             txt = page.locator('#proposal').inner_text()
             check(f'photo {f}: {expect}', expect in txt, txt[:200])
             page.click('#pr-skip')
             page.wait_for_timeout(500)
-        page.select_option('#clang', 'fr')
 
-        # Magic and Yu-Gi-Oh!: game picked in the scanner
-        page.click('[data-sg=mtg]')
+        # Magic and Yu-Gi-Oh!: the game is found on the card
         page.wait_for_function('window.__app.state.scanner?.running && document.querySelector("#cam video")?.videoWidth > 0', timeout=60000)
         page.evaluate("window.__app.state.scanner.pause()")
         page.set_input_files('#photo', os.path.join(ROOT, 'card_mtg.jpg'))
         page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
         txt = page.locator('#proposal').inner_text()
-        check('Magic: photo recognized (DMU 107, FR)', 'Sheoldred' in txt and 'FR' in txt, txt[:200])
+        check('Magic: game found, card recognized (DMU 107, FR)', 'Sheoldred' in txt and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, txt[:200])
         page.click('#pr-ok'); page.wait_for_timeout(500)
         check('Magic card in the basket', cart_count(page) == 2, str(cart_count(page)))
-        page.click('[data-sg=yugioh]')
         page.wait_for_function('window.__app.state.scanner?.running && document.querySelector("#cam video")?.videoWidth > 0', timeout=60000)
         page.evaluate("window.__app.state.scanner.pause()")
         page.set_input_files('#photo', os.path.join(ROOT, 'card_ygo.jpg'))
         page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
         txt = page.locator('#proposal').inner_text()
-        check('Yu-Gi-Oh!: photo recognized (LOB-FR119)', 'Cupidit' in txt and 'FR' in txt, txt[:200])
+        check('Yu-Gi-Oh!: game found, card recognized (LOB-FR119)', 'Cupidit' in txt and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, txt[:200])
         page.click('#pr-skip')
-        page.click('[data-sg=pokemon]'); page.wait_for_timeout(500)
 
         # A newer build online: the scanner reloads the database when it opens
         page.goto(URL + '#/binders'); page.wait_for_selector('.kpis')
@@ -170,7 +176,7 @@ try:
         page.wait_for_selector('.cartline', timeout=20000)
         lines = page.locator('.cartline')
         txt = lines.first.inner_text()
-        check('basket line: name, price, game, binder', lines.count() == 2 and '€' in txt and ('Magic' in txt or 'Pokémon' in txt) and lines.first.locator('select').count() == 1, txt[:200])
+        check('basket line: name, price, game, binder', lines.count() == 2 and '€' in txt and ('Magic' in txt or 'Pokémon' in txt) and lines.first.locator('select[data-b]').count() == 1, txt[:200])
         check('basket line: card picture', lines.first.locator('img').count() == 1)
         page.screenshot(path=f'{SHOTS}/5-cart.png', full_page=True)
         page.evaluate("localStorage.setItem('ct.scansSinceAd', '30')")

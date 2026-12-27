@@ -26,6 +26,9 @@ async function getJson(path, onProgress) {
 }
 const optional = (path) => getJson(path).catch(() => null)
 
+/** Three cards per game for the home page (built each night); null when not there. */
+export const loadShowcase = () => optional('showcase.json')
+
 export const meta = { usdPerEur: 1.0704, rateDate: '2026-12-18' }
 const G = {}           // per-game data, loaded on demand
 export const game = (g) => G[g]
@@ -105,7 +108,7 @@ export function imageUrls(g, card, lang, size = 'low') {
 export function placeholder(g, card) {
 	const s = G[g].sets[card.s]
 	const esc = (x) => String(x ?? '').replace(/[<&'"]/g, '').slice(0, 9)
-	const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 63 88'><rect width='63' height='88' rx='3' fill='#1d222b'/><rect x='3.5' y='3.5' width='56' height='81' rx='2' fill='none' stroke='#3a414e'/><text x='31.5' y='40' font-family='sans-serif' font-size='8' font-weight='700' fill='#f0c23b' text-anchor='middle'>${esc(s.ab ?? s.id)}</text><text x='31.5' y='53' font-family='sans-serif' font-size='7' fill='#98a0ad' text-anchor='middle'>${esc(card.l)}</text></svg>`
+	const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 63 88'><rect width='63' height='88' rx='3' fill='#232733'/><rect x='3.5' y='3.5' width='56' height='81' rx='2' fill='none' stroke='#3a4050'/><text x='31.5' y='40' font-family='sans-serif' font-size='8' font-weight='700' fill='#f5f6f8' text-anchor='middle'>${esc(s.ab ?? s.id)}</text><text x='31.5' y='53' font-family='sans-serif' font-size='7' fill='#a4abb9' text-anchor='middle'>${esc(card.l)}</text></svg>`
 	return 'data:image/svg+xml,' + encodeURIComponent(svg)
 }
 

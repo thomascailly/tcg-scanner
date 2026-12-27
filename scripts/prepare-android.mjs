@@ -8,11 +8,13 @@
  *  1. removes app/data if it is the local link to build/data (≈200 MB): the APK downloads the data
  *     from the website instead, so prices update every night without a new APK;
  *  2. creates android/ the first time (npx cap add android), then copies app/ into it (npx cap sync);
- *  3. adds the camera permission, the booster icon and the dark background;
+ *  3. puts the OCR model in uncompressed (Android drops .gz files), adds the camera permission, the
+ *     booster icon and the dark background;
  *  4. sets the version from package.json: "version": "1.2.3" → versionName 1.2.3, versionCode 10203.
  *     Raise the version before each Play Store upload (Google refuses the same versionCode twice).
  */
 import { execSync } from 'node:child_process'
+import { gunzipSync } from 'node:zlib'
 import { existsSync, lstatSync, rmSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,6 +33,16 @@ else if (st) console.warn('Attention : app/data est un vrai dossier, il serait c
 // 2. Native project
 if (!existsSync(join(ROOT, 'android'))) run('npx cap add android')
 run('npx cap sync android')
+
+//    The OCR model: Android's packaging leaves .gz files out of the APK (the reader then never loads
+//    and the scanner waits forever), so it goes in uncompressed; the APK is zipped anyway
+const ocrDir = join(MAIN, 'assets', 'public', 'vendor', 'tesseract', 'lang')
+const gz = join(ocrDir, 'eng.traineddata.gz')
+if (existsSync(gz)) {
+	writeFileSync(join(ocrDir, 'eng.traineddata'), gunzipSync(readFileSync(gz)))
+	rmSync(gz)
+	console.log('Modèle OCR décompressé pour l\'APK')
+}
 
 // 3. Camera permission
 const manifestPath = join(MAIN, 'AndroidManifest.xml')
@@ -51,7 +63,7 @@ const copyTree = (from, to) => {
 }
 copyTree(join(ROOT, 'resources', 'android', 'res'), join(MAIN, 'res'))
 const bgPath = join(MAIN, 'res', 'values', 'ic_launcher_background.xml')
-writeFileSync(bgPath, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0E1014</color>\n</resources>\n')
+writeFileSync(bgPath, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#16181F</color>\n</resources>\n')
 
 // 4. Version
 const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
