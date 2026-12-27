@@ -28,7 +28,11 @@ export async function getOcr() {
 		worker = await window.Tesseract.createWorker('eng', 1, {
 			workerPath: base + 'worker.min.js', corePath: base + 'core', langPath: base + 'lang',
 			gzip: CONFIG.ocrGzip !== false, workerBlobURL: false,
+			// The model ships with the app: no copy in the browser database (it would also fill 5 MB of
+			// the 25 MB Android backup, which is meant for the binders)
+			cacheMethod: 'none',
 		})
+		try { indexedDB.deleteDatabase('keyval-store') } catch { /* copy left by an older version */ }
 		// Count the reads, for the timing shown in the scanner (Profile › show reading times)
 		const recognize = worker.recognize.bind(worker)
 		worker.recognize = (...a) => { ocrStats.reads++; return recognize(...a) }
