@@ -690,11 +690,13 @@ import { nameScore } from './ocr-match.js'
 				settings.set('camera', null)
 				await scanner.start(undefined, { plain: true })
 			}
-			if (!settings.get('camera', null) && !settings.get('cameraPicked', false)) {
+			// Once per phone (also after this update, even if a lens was picked by hand before); a later
+			// choice with the lens button is kept
+			if (!settings.get('cameraPicked', false)) {
 				settings.set('cameraPicked', true)
 				status?.('lens')
 				const ranked = await scanner.rankCameras().catch(() => [])
-				if (ranked.length > 1) settings.set('camera', ranked[0].deviceId)
+				if (ranked.length > 1) { settings.set('camera', ranked[0].deviceId); toast(t('scan.lensPicked')) }
 				if (!scanner.stream) await scanner.start(settings.get('camera', null) || undefined)
 			}
 			await setupCameraTools(scanner)
