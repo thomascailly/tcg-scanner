@@ -223,7 +223,8 @@ const today = () => new Date().toISOString().slice(0, 10)
 export const isUpcoming = (set) => !!set.d && set.d > today()
 /** Sets newest first. */
 export function setsByDate(g, sets = G[g]?.sets ?? []) {
-	return sets.map((s, i) => ({ s, i })).sort((a, b) => (b.s.d ?? '').localeCompare(a.s.d ?? '') || b.i - a.i)
+	// Same day: the biggest first (the set itself before its Commander decks and promos)
+	return sets.map((s, i) => ({ s, i })).sort((a, b) => (b.s.d ?? '').localeCompare(a.s.d ?? '') || (b.s.t ?? 0) - (a.s.t ?? 0) || b.i - a.i)
 }
 /** Themes of a game, the one with the newest set first: [{ key, label, sets: [{s, i}] }] */
 export function themesOf(g, ui, sets = G[g]?.sets ?? []) {

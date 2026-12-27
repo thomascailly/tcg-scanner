@@ -140,7 +140,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 	}
 	function setRow(g, x, lang, { showGame = false } = {}) {
 		const s = x.s
-		const sub = [showGame ? GAMES[g].name : '', s.d ? fmtDate(s.d) : '', s.t ? t('browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · ')
+		const sub = [showGame ? GAMES[g].name : '', s.d ? fmtDate(s.d) : '', s.t ? t(s.t === 1 ? 'browse.setCount1' : 'browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · ')
 		return `<li><a class="setrow" href="#/set/${g}/${encodeURIComponent(s.id)}">${setLogo(g, s, lang)}
 			<span class="main"><b>${esc(setName(s, lang))}</b><span class="sub">${esc(sub)}</span></span>
 			${isUpcoming(s) ? `<span class="tag">${t('browse.upcoming')}</span>` : ''}</a></li>`
@@ -268,7 +268,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 		main.innerHTML = `
 			<p class="crumb"><a href="#/g/${g}/${encodeURIComponent(tab)}">‹ ${esc(GAMES[g].name)}</a></p>
 			<div class="sethead">${setLogo(g, s, lang)}<div><h1 id="setname">${esc(setName(s, lang))}</h1>
-				<p class="muted small">${esc([s.ab, s.d ? fmtDate(s.d) : '', s.t ? t('browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · '))}</p></div></div>
+				<p class="muted small">${esc([s.ab, s.d ? fmtDate(s.d) : '', s.t ? t(s.t === 1 ? 'browse.setCount1' : 'browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · '))}</p></div></div>
 			<div class="setctl">
 				${langs.length > 1 ? `<div class="seg" role="group" aria-label="${t('browse.lang')}">${langs.map((l) => `<button data-l="${l}" aria-pressed="${l === lang}">${langChip(l)}</button>`).join('')}</div>` : `<span class="flag">${langChip(lang)}</span>`}
 				<label class="small inline-label">${t('browse.sort')} <select id="sort">${['number', 'price', 'name'].map((k) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${t('browse.sort.' + k)}</option>`).join('')}</select></label>
