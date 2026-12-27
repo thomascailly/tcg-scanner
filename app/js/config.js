@@ -5,6 +5,7 @@ const REMOTE = 'https://thomascailly.github.io/tcg-scanner/data/'
 
 export const CONFIG = {
 	remoteData: REMOTE,
+	privacyUrl: 'https://thomascailly.github.io/tcg-scanner/privacy.html',
 	dataBase: native ? REMOTE : './data/',
 	adEveryScans: 30,      // at most one ad every 30 scanned cards…
 	adSkipSeconds: 5,      // …that can be skipped after 5 seconds (web simulation)

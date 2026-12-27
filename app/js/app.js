@@ -549,6 +549,7 @@ import { nameScore } from './ocr-match.js'
 		torch: '<svg viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>',
 		lens: '<svg viewBox="0 0 24 24"><path d="M3 8h3.5L8 5.5h8L17.5 8H21v11H3z"/><path d="M8.8 13.2a3.3 3.3 0 0 1 6-1.6"/><path d="M15.2 13.8a3.3 3.3 0 0 1-6 1.6"/><path d="M14.9 9.6v2h-2M9.1 17.4v-2h2"/></svg>',
 		photo: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5.5-5.5L6 20"/></svg>',
+		search: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>',
 	}
 
 	async function viewScan() {
@@ -569,7 +570,9 @@ import { nameScore } from './ocr-match.js'
 					<div class="guide" id="guide" aria-hidden="true"></div>
 					<span class="status" id="st">${t('scan.status.start')}</span>
 					<span class="focus-dot" id="fdot" hidden></span>
+					<span class="diag" id="diag" hidden></span>
 					<div class="camtools">
+						<button class="iconbtn" id="find" aria-label="${t('scan.search')}" title="${t('scan.search')}">${ICON.search}</button>
 						<button class="iconbtn" id="torch" hidden aria-pressed="false" aria-label="${t('scan.torch')}" title="${t('scan.torch')}">${ICON.torch}</button>
 						<button class="iconbtn" id="lens" hidden aria-label="${t('scan.lens')}" title="${t('scan.lens')}">${ICON.lens}</button>
 						<label class="iconbtn" for="photo" aria-label="${t('scan.photo')}" title="${t('scan.photo')}">${ICON.photo}</label><input id="photo" type="file" accept="image/*" hidden>
@@ -622,8 +625,15 @@ import { nameScore } from './ocr-match.js'
 				}
 			},
 			onResult: (r) => handleResult(r, { scanner }),
+			// Reading times, when asked for in Profile: to see where a phone is slow
+			onTiming: ({ ms, reads, game, found }) => {
+				const d = $('#diag'); if (!d || !settings.get('scanDiag', false)) return
+				d.hidden = false
+				d.textContent = t('scan.diag', { ms: (ms / 1000).toLocaleString(ui() === 'en' ? 'en-GB' : 'fr-FR', { maximumFractionDigits: 2 }) + ' s', n: reads, game: found && game ? GAMES[game].name : t('scan.diag.none') })
+			},
 		})
 		state.scanner = scanner
+		$('#find').addEventListener('click', () => scanSearch(scanner))
 		state.cleanup = () => { scanner.stop(); state.scanner = null }
 		const here = () => location.hash.startsWith('#/scan') && state.scanner === scanner
 
@@ -672,6 +682,54 @@ import { nameScore } from './ocr-match.js'
 		})
 		// Open the gallery picker without keeping the camera busy (saves memory on Android)
 		$('label[for=photo]').addEventListener('click', () => scanner.stopStream())
+	}
+
+	/** Search by hand from the scanner, when a card will not scan fast enough: tap a result, it goes to the basket. */
+	function scanSearch(scanner) {
+		const wasPaused = scanner.paused
+		scanner.pause()
+		let g = GAME_IDS.includes(settings.get('scanPick', 'auto')) ? settings.get('scanPick') : state.scanGame
+		let tm = null, found = []
+		const close = () => { clearTimeout(tm); closeSheet(); if (!wasPaused) scanner.resume() }
+		openSheet(`<h2>${t('scan.search')}</h2>
+			<div class="pills" role="group" aria-label="${t('scan.game')}">${GAME_IDS.map((x) => `<button data-ssg="${x}" aria-pressed="${x === g}">${esc(GAMES[x].name)}</button>`).join('')}</div>
+			<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="sq" type="search" enterkeyhint="search" autocomplete="off" placeholder="${esc(t('scan.searchPh'))}" aria-label="${esc(t('scan.search'))}"></label>
+			<p class="muted small" id="sinfo">${t('scan.searchHint')}</p>
+			<ul class="rows" id="sres"></ul>
+			<div class="actions"><button class="btn" id="sx">${t('scan.searchClose')}</button></div>`, (sh) => {
+			sh.onclick = (e) => { if (e.target === sh) close() }
+			const q = $('#sq'), list = $('#sres'), info = $('#sinfo')
+			const run = async () => {
+				const text = q.value.trim()
+				if (!text) { list.innerHTML = ''; info.textContent = t('scan.searchHint'); return }
+				const lang = cardLang(g)
+				if (!G(g)?.catalogs?.[lang]) info.textContent = t('scan.searchLoading', { game: GAMES[g].name })
+				try { await loadCatalog(g, lang) } catch (e) { info.textContent = t('error.load', { msg: e.message }); return }
+				if (q.value.trim() !== text || !$('#sres')) return
+				found = searchCards(g, lang, text, 30)
+				info.textContent = found.length ? t('scan.searchHint') : t('search.none')
+				list.innerHTML = found.map((c, i) => {
+					const s = G(g).sets[c.s], v = defaultVariant(g, c)
+					return `<li><button class="row pick" data-pick="${i}">${img(g, c, lang)}
+						<span class="main"><b>${esc(c.n)}</b><span class="sub">${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(c, s))}</span></span>
+						<span class="price">${priceHtml(priceOf(g, c.i, v))}</span></button></li>`
+				}).join('')
+				$$('[data-pick]', list).forEach((b) => b.addEventListener('click', () => {
+					const c = found[Number(b.dataset.pick)]
+					state.scanGame = g; settings.set('scanGame', g)
+					toCart(g, { card: c }, cardLang(g))
+					close()
+				}))
+			}
+			q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(run, 180) })
+			$$('[data-ssg]', sh).forEach((b) => b.addEventListener('click', () => {
+				g = b.dataset.ssg
+				$$('[data-ssg]', sh).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+				run(); q.focus()
+			}))
+			$('#sx').onclick = close
+			setTimeout(() => q.focus(), 50)
+		})
 	}
 
 	/**
@@ -995,6 +1053,8 @@ import { nameScore } from './ocr-match.js'
 				<div class="inline wrap"><button class="btn" id="exp">${t('settings.export')}</button><button class="btn" id="copy">${t('settings.copy')}</button><label class="btn" for="imp-file">${t('settings.import')}</label><input type="file" id="imp-file" accept="application/json,.json" hidden></div>
 				<details><summary class="small">${t('settings.paste')}</summary><textarea id="imp-text"></textarea><button class="btn" id="imp-go">${t('settings.importText')}</button></details>
 			</section>
+			<section><h3>${t('scan.title')}</h3><label class="check"><input type="checkbox" id="diag-on" ${settings.get('scanDiag', false) ? 'checked' : ''}> ${t('settings.diag')}</label></section>
+			<section><h3>${t('settings.privacy')}</h3><p><a href="${CONFIG.privacyUrl}" target="_blank" rel="noopener">${t('settings.privacy.link')}</a></p></section>
 			<section><h3>${t('settings.data')}</h3>
 				<p class="small">${t('settings.data.rate', { r: meta.usdPerEur, d: meta.rateDate, b: fmtDate(meta.built) })}</p>
 				${lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
@@ -1010,6 +1070,7 @@ import { nameScore } from './ocr-match.js'
 			$('#b-ok').onclick = async () => { await ads.buyPremium(); closeSheet(); toast(t('buy.done')); viewProfile() }
 		}))
 		$('#unbuy')?.addEventListener('click', () => { ads.resetPremium(); viewProfile() })
+		$('#diag-on').addEventListener('change', (e) => settings.set('scanDiag', e.target.checked))
 		$('#exp').onclick = async () => {
 			const blob = new Blob([await store.exportAll()], { type: 'application/json' })
 			const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `classeur-tcg-${new Date().toLocaleDateString('fr-CA')}.json`; a.click()

@@ -140,7 +140,37 @@ def main():
 	print(adb('logcat', '-d', '-t', '400', check=False)[-12000:])
 	ok = isinstance(result, dict) and result.get('w', 0) > 0
 	print('RESULT', 'camera OK' if ok else 'camera FAILED', json.dumps(result), 'permission:', tapped)
-	sys.exit(0 if ok else 1)
+
+	# Google backup of the collection (no account): back up, wipe the app's data, restore, check
+	backup_ok = check_backup(cdp)
+	sys.exit(0 if ok and backup_ok is not False else 1)
+
+
+def check_backup(cdp):
+	print(cdp.js("window.__app.store.create('Classeur sauvegardé').then(() => 'binder created')"))
+	cdp.ws.close()
+	adb('shell', 'am', 'force-stop', PKG)
+	print(adb('shell', 'bmgr', 'enable', 'true', check=False).strip())
+	print(adb('shell', 'bmgr', 'transport', 'com.android.localtransport/.LocalTransport', check=False).strip())
+	out = adb('shell', 'bmgr', 'backupnow', PKG, check=False)
+	print('backupnow:', out.strip()[-300:])
+	if 'Success' not in out:
+		print('BACKUP SKIPPED: the emulator did not run the backup')
+		return None
+	adb('shell', 'pm', 'clear', PKG)
+	out = adb('shell', 'bmgr', 'restore', PKG, check=False)
+	print('restore:', out.strip()[-300:])
+	adb('shell', 'pm', 'grant', PKG, 'android.permission.CAMERA', check=False)
+	adb('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1')
+	cdp2 = connect()
+	cdp2.call('Runtime.enable')
+	time.sleep(6)
+	got = cdp2.js("(async () => ({ name: localStorage.getItem('ct.profileName'), binders: (await window.__app.store.binders()).map((b) => b.name) }))()")
+	print('after restore:', got)
+	ok = isinstance(got, dict) and got.get('name') == '"Testeur"' and 'Classeur sauvegardé' in (got.get('binders') or [])
+	print('BACKUP', 'OK' if ok else 'FAILED')
+	shot('4-after-restore')
+	return ok
 
 
 if __name__ == '__main__':

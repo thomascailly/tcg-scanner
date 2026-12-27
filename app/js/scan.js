@@ -10,6 +10,7 @@ import { guessGame, parseHp } from './ocr-match.js'
 
 const CODE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&-• '
 let worker = null, workerPromise = null
+export const ocrStats = { reads: 0 }
 
 function loadScript(src) {
 	return new Promise((resolve, reject) => {
@@ -28,6 +29,9 @@ export async function getOcr() {
 			workerPath: base + 'worker.min.js', corePath: base + 'core', langPath: base + 'lang',
 			gzip: CONFIG.ocrGzip !== false, workerBlobURL: false,
 		})
+		// Count the reads, for the timing shown in the scanner (Profile › show reading times)
+		const recognize = worker.recognize.bind(worker)
+		worker.recognize = (...a) => { ocrStats.reads++; return recognize(...a) }
 		return worker
 	})()
 	return workerPromise
@@ -220,7 +224,7 @@ export async function readAny(card, ctx) {
 // ---------- the scanner ----------
 export class Scanner {
 	constructor(opts) {
-		Object.assign(this, opts)   // video, container, guide, onStatus, onResult, getContext (see readAny)
+		Object.assign(this, opts)   // video, container, guide, onStatus, onResult, onTiming, getContext (see readAny)
 		this.timer = null; this.busy = false; this.paused = false
 		this.prev = null; this.lock = null; this.changed = 0; this.lastTop = null; this.misses = 0
 	}
@@ -325,8 +329,10 @@ export class Scanner {
 		this.busy = true
 		this.onStatus('reading')
 		try {
+			const t0 = performance.now(), n0 = ocrStats.reads
 			const r = await readAny(card, this.getContext())
 			const top = r.results[0]
+			this.onTiming?.({ ms: performance.now() - t0, reads: ocrStats.reads - n0, game: r.game, found: !!top })
 			if (!top) {
 				this.misses++
 				this.onStatus(this.misses >= 3 && sharp < 60 ? 'blur' : 'looking')

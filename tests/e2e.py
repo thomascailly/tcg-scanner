@@ -104,6 +104,7 @@ try:
         check('One Piece card: price and history', 'TCGplayer' in page.locator('.value').inner_text())
 
         # Scanner, check mode: the fake camera films "Dracaufeu-ex  MEW FR 006/165"
+        page.evaluate("localStorage.setItem('ct.scanDiag', 'true')")
         page.goto(URL + '#/scan')
         page.wait_for_function('document.querySelector("#cam video")?.videoWidth > 0', timeout=90000)
         check('scanner: Auto + 4 game buttons on the picture, no language row', page.locator('.gamepick [data-sg]').count() == 5 and page.locator('#clang').count() == 0)
@@ -113,6 +114,7 @@ try:
         prop = page.locator('#proposal').inner_text()
         check('check mode: card proposed without pressing anything', 'Dracaufeu-ex' in prop and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, prop[:200])
         print(f'    (recognized after {time.time()-t0:.1f} s)')
+        check('reading time shown (Profile option)', page.locator('#diag').is_visible() and ' s' in page.locator('#diag').inner_text(), page.locator('#diag').inner_text())
         page.screenshot(path=f'{SHOTS}/3-proposal.png', full_page=True)
         page.click('#proposal [data-lang=en]')
         page.wait_for_function("document.querySelector('#proposal b')?.textContent.startsWith('Charizard')", timeout=20000)
@@ -128,6 +130,17 @@ try:
         check('same card still in frame: not proposed again', page.locator('#proposal').is_hidden() and cart_count(page) == 1)
         page.click('#cartbar #undo'); page.wait_for_timeout(400)
         check('undo the last card', cart_count(page) == 0)
+
+        # Magnifier: find a card by hand from the scanner, it goes to the basket
+        page.click('#find')
+        page.wait_for_selector('#sq', timeout=5000)
+        page.fill('#sq', 'dracaufeu ex')
+        page.wait_for_selector('#sres [data-pick]', timeout=20000)
+        page.screenshot(path=f'{SHOTS}/3c-search.png')
+        page.click('#sres [data-pick]')
+        page.wait_for_timeout(400)
+        check('search from the scanner adds to the basket', cart_count(page) == 1 and page.locator('#sheet').is_hidden(), str(cart_count(page)))
+        page.click('#cartbar #undo'); page.wait_for_timeout(400)
 
         # Auto mode: straight to the basket, once
         page.click('[data-mode=auto]')
@@ -216,7 +229,8 @@ try:
         page.wait_for_selector('#pf-name')
         page.fill('#pf-name', 'Thomas'); page.click('#pf button')
         page.wait_for_timeout(500)
-        check('profile: account name', page.locator('.profilehead h1').inner_text() == 'Thomas')
+        check('profile: nickname', page.locator('.profilehead h1').inner_text() == 'Thomas')
+        check('profile: privacy policy link', page.locator('a[href$="privacy.html"]').count() == 1)
         check('profile: total value of the binders', '€' in page.locator('.kpis div').first.inner_text() and '0,00' not in page.locator('.kpis div').first.inner_text(), page.locator('.kpis').inner_text())
         page.screenshot(path=f'{SHOTS}/7-profile.png', full_page=True)
         page.click('[data-ui=en]')

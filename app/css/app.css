@@ -348,3 +348,13 @@ i.fanimg { background: rgb(255 255 255 / 0.55); border: 2px solid rgb(0 0 0 / 0.
 .camerr p { margin: 0 0 10px }
 .langpick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 12px 0 0 }
 .chipsel { min-height: 28px; padding: 0 4px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--s2); color: var(--ink); font-size: 12px; font-weight: 700; width: auto; vertical-align: middle }
+
+/* Scanner: reading time (Profile option) and the hand search */
+.diag { position: absolute; left: 10px; top: 42px; z-index: 2; background: #000c; color: #cfd6e4; padding: 2px 8px; border-radius: var(--r-s); font: 600 12px/1.5 var(--font); font-variant-numeric: tabular-nums }
+button.row { width: 100%; border: 0; background: none; color: inherit; text-align: left; font: inherit; cursor: pointer }
+.sheet .pills { margin-top: 0 }
+.sheet .search { margin: 4px 0 6px }
+.sheet .search svg { fill: none }
+.sheet .rows { max-height: 46vh; overflow: auto }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px }
+.check input { width: 20px; height: 20px; accent-color: var(--accent) }

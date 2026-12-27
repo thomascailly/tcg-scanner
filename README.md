@@ -18,7 +18,9 @@ Appli web installable sur téléphone, prévue pour devenir une appli Android (C
 | Classeurs : plusieurs, quantités, état, valeur totale, évolution sur 4 semaines, export/import | ✅ (stockés sur le téléphone) |
 | Publicité toutes les 30 cartes scannées, passable après 5 s, en fin de session | ✅ simulée |
 | Achat unique 5 € sans publicité | ✅ simulé |
-| Compte (connexion Google) pour changer de téléphone | 🔜 emplacement prêt (`app/js/sync-firebase.js`) |
+| Changer de téléphone sans compte : la sauvegarde Google d'Android copie les classeurs chaque nuit et les remet à la réinstallation (règles dans `resources/android/res/xml`) ; export/import de fichier pour un transfert immédiat | ✅ (appli Android) |
+| Recherche manuelle depuis le scanner (loupe), ajout direct au panier ; temps de chaque lecture affichable (Profil) | ✅ |
+| Politique de confidentialité : `app/privacy.html` (en ligne sur le site) | ✅ |
 
 ## Architecture (0 € de serveur)
 
@@ -82,7 +84,7 @@ Dans Android Studio : brancher le téléphone (Options pour les développeurs �
 **Modifier l'appli :** changer les fichiers de `app/` (JS et CSS, sans étape de build), tester avec `npm run dev`, puis `npm run android:prepare` et ▶ Run dans Android Studio. Un `git push` met aussi le site à jour.
 
 - **APK de test sans Android Studio :** Actions → « Android test APK » → Run workflow, puis télécharger `classeur-tcg-debug` en bas de la page du run.
-- **Play Store :** monter `version` dans `package.json` à chaque envoi, puis Build → Generate Signed App Bundle / APK → Android App Bundle (.aab). Garder la clé de signature (`.jks`) et son mot de passe hors du dépôt : sans elle, plus de mise à jour possible. Restent à brancher : AdMob (`@capacitor-community/admob` + consentement UMP), achat Google Play du produit non consommable `remove_ads`, connexion Google (Firebase) et suppression de compte dans l'appli (obligatoire sur Play dès qu'on crée des comptes). Les points de branchement sont marqués `TODO` dans `app/js/ads.js` et `app/js/sync-firebase.js`.
+- **Play Store :** monter `version` dans `package.json` à chaque envoi, puis Build → Generate Signed App Bundle / APK → Android App Bundle (.aab). Garder la clé de signature (`.jks`) et son mot de passe hors du dépôt : sans elle, plus de mise à jour possible. Restent à brancher : AdMob (`@capacitor-community/admob` + consentement UMP), achat Google Play du produit non consommable `remove_ads`, pas de compte dans l'appli (sauvegarde Android à la place), donc pas de page de suppression de compte. Les points de branchement sont marqués `TODO` dans `app/js/ads.js`.
 
 ## Sources et limites
 

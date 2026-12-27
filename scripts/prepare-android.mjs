@@ -44,7 +44,20 @@ if (existsSync(gz)) {
 	console.log('Modèle OCR décompressé pour l\'APK')
 }
 
-// 3. Camera permission
+// 3. Google backup of the collection (no account in the app): Android copies the binders and settings
+//    to the user's Google Drive about once a day and puts them back on a new phone
+{
+	const mp = join(MAIN, 'AndroidManifest.xml')
+	let m = readFileSync(mp, 'utf8')
+	if (!m.includes('android:dataExtractionRules')) {
+		m = m.replace(/<application\b/, '<application\n        android:dataExtractionRules="@xml/data_extraction_rules"\n        android:fullBackupContent="@xml/backup_rules"')
+		m = m.replace(/android:allowBackup="false"/, 'android:allowBackup="true"')
+		writeFileSync(mp, m)
+		console.log('Sauvegarde Google de la collection activée')
+	}
+}
+
+//    Camera permission
 const manifestPath = join(MAIN, 'AndroidManifest.xml')
 let manifest = readFileSync(manifestPath, 'utf8')
 if (!manifest.includes('android.permission.CAMERA')) {
