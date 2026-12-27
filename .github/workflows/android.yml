@@ -20,15 +20,8 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm ci
-      - name: Create the Android project from the web app
-        run: |
-          rm -f app/data
-          npx cap add android
-          npx cap sync android
-      - name: Allow the camera
-        run: |
-          sed -i 's#<uses-permission android:name="android.permission.INTERNET" />#<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />#' android/app/src/main/AndroidManifest.xml
-          grep -n "CAMERA" android/app/src/main/AndroidManifest.xml
+      - name: Prepare the Android project (same script as on your PC)
+        run: node scripts/prepare-android.mjs
       - name: Build
         run: cd android && ./gradlew assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4

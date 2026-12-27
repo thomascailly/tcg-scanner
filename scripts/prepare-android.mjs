@@ -1,0 +1,66 @@
+/**
+ * Prepares the Android project (Capacitor) from the web app in app/: run it before each Android build.
+ *
+ *   npm run android            prepare, then open Android Studio
+ *   npm run android:prepare    prepare only (what GitHub Actions does before building the APK)
+ *
+ * What it does, every time (safe to run again, your own changes in android/ are kept):
+ *  1. removes app/data if it is the local link to build/data (≈200 MB): the APK downloads the data
+ *     from the website instead, so prices update every night without a new APK;
+ *  2. creates android/ the first time (npx cap add android), then copies app/ into it (npx cap sync);
+ *  3. adds the camera permission, the booster icon and the dark background;
+ *  4. sets the version from package.json: "version": "1.2.3" → versionName 1.2.3, versionCode 10203.
+ *     Raise the version before each Play Store upload (Google refuses the same versionCode twice).
+ */
+import { execSync } from 'node:child_process'
+import { existsSync, lstatSync, rmSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const run = (cmd) => execSync(cmd, { cwd: ROOT, stdio: 'inherit' })
+const MAIN = join(ROOT, 'android', 'app', 'src', 'main')
+
+// 1. No local data inside the APK
+const link = join(ROOT, 'app', 'data')
+let st = null
+try { st = lstatSync(link) } catch { /* no local data: nothing to do */ }
+if (st?.isSymbolicLink()) { rmSync(link); console.log('app/data (lien local) retiré : l\'APK télécharge les données depuis le site') }
+else if (st) console.warn('Attention : app/data est un vrai dossier, il serait copié dans l\'APK. Supprime-le si ce n\'est pas voulu.')
+
+// 2. Native project
+if (!existsSync(join(ROOT, 'android'))) run('npx cap add android')
+run('npx cap sync android')
+
+// 3. Camera permission
+const manifestPath = join(MAIN, 'AndroidManifest.xml')
+let manifest = readFileSync(manifestPath, 'utf8')
+if (!manifest.includes('android.permission.CAMERA')) {
+	manifest = manifest.replace(/(<uses-permission android:name="android.permission.INTERNET"\s*\/>)/,
+		'$1\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />')
+	writeFileSync(manifestPath, manifest)
+	console.log('Permission caméra ajoutée')
+}
+
+//    Icons (rendered from app/icons/logo.svg into resources/android/res) and their background colour
+const copyTree = (from, to) => {
+	for (const e of readdirSync(from, { withFileTypes: true })) {
+		const a = join(from, e.name), b = join(to, e.name)
+		if (e.isDirectory()) { mkdirSync(b, { recursive: true }); copyTree(a, b) } else copyFileSync(a, b)
+	}
+}
+copyTree(join(ROOT, 'resources', 'android', 'res'), join(MAIN, 'res'))
+const bgPath = join(MAIN, 'res', 'values', 'ic_launcher_background.xml')
+writeFileSync(bgPath, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0E1014</color>\n</resources>\n')
+
+// 4. Version
+const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
+const [maj, min, pat] = version.split('.').map((x) => parseInt(x, 10) || 0)
+const code = maj * 10000 + min * 100 + pat
+const gradlePath = join(ROOT, 'android', 'app', 'build.gradle')
+let gradle = readFileSync(gradlePath, 'utf8')
+gradle = gradle.replace(/versionCode \d+/, `versionCode ${code}`).replace(/versionName "[^"]*"/, `versionName "${version}"`)
+writeFileSync(gradlePath, gradle)
+
+console.log(`\nProjet Android prêt : version ${version} (code ${code}).`)
+console.log('Android Studio : npx cap open android, puis Run ▶ (téléphone branché en USB, débogage USB activé).')
