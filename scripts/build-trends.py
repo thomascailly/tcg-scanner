@@ -8,7 +8,7 @@ dans les 4 semaines, apprise sur l'historique TCGplayer (Rarebox, depuis févrie
 
 Le calcul tourne côté serveur (job de nuit) : l'appli ne fait qu'afficher le résultat.
 
-Usage : python3 scripts/build-trends.py build/data/<jeu> <jeu>     (jeu : pokemon, mtg, yugioh)
+Usage : python3 scripts/build-trends.py build/data/<jeu> <jeu>     (jeu : pokemon, mtg, yugioh, onepiece)
 Sortie : build/data/<jeu>/trends.json
 """
 import json, sys, glob, os, datetime, warnings
@@ -40,7 +40,10 @@ RULES = {
     'mtg': (lambda r: r in {'m', 's', 'b', 'mythic', 'special', 'bonus'}, lambda r: r in {'c', 'u', 'common', 'uncommon'}, lambda v: v in ('foil', 'etched')),
     'yugioh': (lambda r: any(k in (r or '') for k in ('Secret', 'Ultimate', 'Ghost', 'Starlight', 'Collector', 'Quarter Century', 'Prismatic', 'Platinum')),
                lambda r: (r or '').startswith(('Common', 'Short Print')), lambda v: v.startswith('1st')),
+    'onepiece': (lambda r: r in {'SEC', 'SP', 'SP CARD', 'TR', 'SR', 'L'}, lambda r: r in {'C', 'UC'}, lambda v: v == 'foil'),
 }
+# Games whose history files are keyed by the card id itself (not by the number inside the set)
+KEY_IS_ID = {'yugioh', 'onepiece'}
 IS_CHASE, IS_COMMON, IS_SPECIAL = RULES[GAME]
 
 
@@ -105,7 +108,7 @@ def main():
             continue
         rel = epoch_day(s.get('d'))
         for local_id, variants in h['c'].items():
-            r = rarity.get(local_id if GAME == 'yugioh' else f'{set_id}-{local_id}')
+            r = rarity.get(local_id if GAME in KEY_IS_ID else f'{set_id}-{local_id}')
             for vt, enc in variants.items():
                 days, prices = decode(enc)
                 if len(days) < 6:
@@ -113,7 +116,7 @@ def main():
                 n_series += 1
                 release = rel if rel is not None else int(days[0])
                 flags = (s.get('rg') == 'ja', IS_SPECIAL(vt), IS_CHASE(r), IS_COMMON(r))
-                cid = local_id if GAME == 'yugioh' else f'{set_id}-{local_id}'
+                cid = local_id if GAME in KEY_IS_ID else f'{set_id}-{local_id}'
                 key = (cid, vt)
                 # Historique d'apprentissage : une date par semaine, avec la cible à +28 jours
                 start, end = int(days[0]) + 91, last_day - HORIZON

@@ -2,11 +2,12 @@ import { CONFIG } from './config.js'
 import { t, uiLang, setUiLang, UI_LANGS } from './i18n.js'
 import { GAMES, GAME_IDS } from './games.js'
 import {
-	meta, loadMeta, loadGame, loadCatalog, game as G, findCard, setName, imageUrls, placeholder,
+	meta, loadMeta, checkUpdate, loadSets, loadGame, loadCatalog, game as G, findCard, setName, imageUrls, placeholder,
 	priceOf, defaultVariant, variantsOf, variantLabel, trendOf, trendLabel, searchCards, historyOf,
+	setsByDate, themesOf, cardsOfSet, isUpcoming,
 	fmtEur, fmtUsd, fmtDay, fmtDate, pct, signedEur,
 } from './data.js'
-import { store, settings } from './store.js'
+import { store, settings, cart, profile } from './store.js'
 import { ads } from './ads.js'
 import { drawChart } from './chart.js'
 import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
@@ -17,20 +18,21 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 	const view = $('#view')
 	const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 	const CONDITIONS = ['NM', 'EX', 'GD', 'LP', 'PL', 'PO']
+	const ui = () => (uiLang() === 'en' ? 'en' : 'fr')
 
 	const state = {
-		game: settings.get('game', 'pokemon'),
+		scanGame: GAME_IDS.includes(settings.get('scanGame', null)) ? settings.get('scanGame') : (GAME_IDS.includes(settings.get('game', null)) ? settings.get('game') : 'pokemon'),
 		query: '',
 		scanner: null,
-		session: [],
 		indexes: {},
 		cleanup: null,
 	}
-	const cardLang = (g = state.game) => {
+	/** Card language for a game: the last one picked, else the interface language if the game has it. */
+	const cardLang = (g) => {
 		const l = settings.get('lang.' + g, null)
 		return GAMES[g].langs.includes(l) ? l : (GAMES[g].langs.includes(uiLang()) ? uiLang() : GAMES[g].langs[0])
 	}
-	const setCardLang = (l, g = state.game) => settings.set('lang.' + g, l)
+	const setCardLang = (l, g) => settings.set('lang.' + g, l)
 
 	// ---------- small UI helpers ----------
 	let toastTimer
@@ -39,6 +41,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 		clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2600)
 	}
 	const bytes = (n) => (n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.round(n / 1e3) + ' kB')
+	const nf = (n) => Number(n).toLocaleString(ui() === 'en' ? 'en-GB' : 'fr-FR')
 
 	/** <img> with a chain of sources, then a drawn placeholder. */
 	function img(g, card, lang, size = 'low', cls = 'thumb') {
@@ -55,42 +58,52 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 		else if (el.src !== el.dataset.ph) { el.src = el.dataset.ph; el.dataset.ph = '' }
 	}, true)
 
+	/** Set logo (Pokémon logo, Magic set symbol), or its code drawn as text. */
+	function setLogo(g, set, lang) {
+		const txt = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 40'><rect width='72' height='40' rx='6' fill='#1f242d'/><text x='36' y='25' font-family='sans-serif' font-size='12' font-weight='700' fill='#f0c23b' text-anchor='middle'>${String(set.ab || set.id).replace(/[<&'"]/g, '').slice(0, 9)}</text></svg>`
+		const ph = 'data:image/svg+xml,' + encodeURIComponent(txt)
+		const urls = GAMES[g].logos(set, lang)
+		const [first, ...rest] = urls.length ? urls : [ph]
+		return `<img class="setlogo${GAMES[g].logoIsIcon && urls.length ? ' icon' : ''}" loading="lazy" alt="" src="${esc(first)}" data-fb="${esc(rest.join('|'))}" data-ph="${esc(ph)}">`
+	}
+
 	const langChip = (l) => t('lang.short.' + l)
 	function riskBadge(g, id, v) {
 		const l = trendLabel(trendOf(g, id, v))
 		return l?.cls ? `<span class="risk ${l.cls}">${esc(l.text)}</span>` : ''
 	}
+	function priceHtml(p, qty = 1) {
+		if (p.value == null && p.floor != null) return `<small>${t('price.from')}</small> ${fmtEur(p.floor)}`
+		return fmtEur(p.value != null ? p.value * qty : null)
+	}
 	function row(g, card, lang, { variant, qty, extra = '', href } = {}) {
 		const s = G(g).sets[card.s]
 		const v = variant ?? defaultVariant(g, card)
 		const p = priceOf(g, card.i, v)
-		const value = p.value != null ? p.value * (qty ?? 1) : null
 		return `<li><a class="row" href="${href ?? `#/card/${g}/${lang}/${encodeURIComponent(card.i)}`}">
 			${img(g, card, lang)}
 			<span class="main"><b>${esc(card.n)}</b>
 				<span class="sub"><span class="flag">${langChip(lang)}</span> ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(card, s))}${variant ? ' · ' + esc(variantLabel(g, variant)) : ''}</span>${extra}</span>
-			<span class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${value == null && p.floor != null ? `<small>${t('price.from')}</small> ${fmtEur(p.floor)}` : fmtEur(value)}${riskBadge(g, card.i, v)}</span>
+			<span class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${priceHtml(p, qty ?? 1)}${riskBadge(g, card.i, v)}</span>
 		</a></li>`
 	}
 
-	// ---------- header: game switch ----------
+	// ---------- header and tab bar ----------
 	function renderHeader() {
-		$('#game-btn').innerHTML = `<span>${esc(GAMES[state.game].name)}</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5"/></svg>`
-		$('#game-btn').setAttribute('aria-label', t('game.pick') + ' : ' + GAMES[state.game].name)
 		$$('.tabs [data-tab]').forEach((a) => { a.querySelector('span').textContent = t('tab.' + a.dataset.tab) })
 		document.title = t('app.name')
 		$('.brand b').textContent = t('app.name')
+		renderCartBadge()
 	}
-	$('#game-btn').addEventListener('click', () => {
-		openSheet(`<h2>${t('game.pick')}</h2><div class="choices">${GAME_IDS.map((g) => `<button class="choice" data-g="${g}" aria-pressed="${g === state.game}">${esc(GAMES[g].name)}</button>`).join('')}</div>`, (sh) => {
-			$$('[data-g]', sh).forEach((b) => b.addEventListener('click', () => {
-				state.game = b.dataset.g; settings.set('game', state.game); state.query = ''
-				closeSheet(); renderHeader()
-				if (location.hash.startsWith('#/scan')) route(); else location.hash = '#/'
-				if (location.hash === '#/' || location.hash === '') route()
-			}))
-		})
-	})
+	function renderCartBadge() {
+		const n = cart.count()
+		const b = $('#cart-dot')
+		b.textContent = n > 99 ? '99+' : String(n)
+		b.hidden = n === 0
+		const bar = $('#cartbar')
+		if (bar) renderCartBar()
+	}
+	cart.onChange(renderCartBadge)
 
 	function openSheet(html, bind) {
 		const sh = $('#sheet')
@@ -102,72 +115,129 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 	}
 	function closeSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = '' }
 
-	// "98 649 cards, 59 386 with a French name": the catalog keeps every printing, and shows the
-	// English name where the French one is not known
-	function countLine(cards, lang) {
-		const nf = (n) => n.toLocaleString(document.documentElement.lang === 'en' ? 'en-GB' : 'fr-FR')
-		const named = cards.reduce((a, c) => a + (c.nf ? 0 : 1), 0)
-		return named < cards.length
-			? t('search.countNamed', { n: nf(cards.length), k: nf(named), lang: t('lang.' + lang).toLowerCase() })
-			: t('search.count', { n: nf(cards.length), lang: t('lang.' + lang).toLowerCase() })
-	}
-	function langChips(onChange) {
-		const g = GAMES[state.game]
-		return `<div class="seg" role="group" aria-label="${t('cards.lang')}"><span class="seg-label">${t('cards.lang')}</span>${g.langs.map((l) =>
-			`<button data-cl="${l}" aria-pressed="${l === cardLang()}">${langChip(l)}</button>`).join('')}</div>`
-	}
-	function bindLangChips(root, onChange) {
-		$$('[data-cl]', root).forEach((b) => b.addEventListener('click', () => {
-			setCardLang(b.dataset.cl)
-			$$('[data-cl]', root).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
-			onChange?.(b.dataset.cl)
-		}))
+	/** Small sheet asking for a new binder name; resolves with the binder, or null. */
+	function newBinderSheet() {
+		return new Promise((resolve) => {
+			openSheet(`<h2>${t('binders.new')}</h2>
+				<label for="nb-n">${t('cart.newName')}</label><input id="nb-n" type="text" placeholder="${esc(t('binders.newPlaceholder'))}">
+				<div class="actions"><button class="btn" id="nb-x">${t('add.cancel')}</button><button class="btn primary" id="nb-ok">${t('binders.create')}</button></div>`, () => {
+				$('#nb-n').focus()
+				$('#nb-x').onclick = () => { closeSheet(); resolve(null) }
+				$('#nb-ok').onclick = async () => { const b = await store.create($('#nb-n').value.trim() || t('binders.new')); closeSheet(); resolve(b) }
+			})
+		})
 	}
 
-	// ---------- search / home ----------
-	async function viewSearch() {
-		const g = state.game, lang = cardLang()
-		view.innerHTML = `<p class="loading-line">${t('loading')}</p>`
-		await loadCatalog(g, lang, (n) => { const el = $('.loading-line'); if (el) el.textContent = t('loading.catalog', { game: GAMES[g].name, size: bytes(n) }) })
-		const cards = G(g).catalogs[lang]
-		view.innerHTML = `
-			<div class="searchbar">
-				<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
-				<input id="q" type="search" autocomplete="off" placeholder="${esc(t(g === 'yugioh' ? 'search.placeholder.yugioh' : 'search.placeholder'))}" value="${esc(state.query)}" aria-label="${esc(t('search.placeholder'))}"></label>
-				<div class="searchmeta">${langChips()}<span class="muted small">${countLine(cards, lang)}</span></div>
-			</div>
-			<div id="results"></div>`
-		bindLangChips(view, () => viewSearch())
+	// ---------- browse: games column, game page, set page ----------
+	const BADGE = { pokemon: 'pk', mtg: 'mtg', yugioh: 'ygo', onepiece: 'op' }
+	function rail(active) {
+		const item = (id, label, badge) => `<a href="#/g/${id}" ${active === id ? 'aria-current="page"' : ''}>${badge}<span>${esc(label)}</span></a>`
+		const grid = `<span class="badge all" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="11" y="2" width="7" height="7" rx="1.5"/><rect x="2" y="11" width="7" height="7" rx="1.5"/><rect x="11" y="11" width="7" height="7" rx="1.5"/></svg></span>`
+		return `<nav class="rail" aria-label="${t('browse.sagas')}">
+			${item('all', t('browse.all'), grid)}
+			${GAME_IDS.map((g) => item(g, GAMES[g].name, `<span class="badge ${BADGE[g]}" aria-hidden="true">${GAMES[g].short}</span>`)).join('')}
+		</nav>`
+	}
+	function setRow(g, x, lang, { showGame = false } = {}) {
+		const s = x.s
+		const sub = [showGame ? GAMES[g].name : '', s.d ? fmtDate(s.d) : '', s.t ? t('browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · ')
+		return `<li><a class="setrow" href="#/set/${g}/${encodeURIComponent(s.id)}">${setLogo(g, s, lang)}
+			<span class="main"><b>${esc(setName(s, lang))}</b><span class="sub">${esc(sub)}</span></span>
+			${isUpcoming(s) ? `<span class="tag">${t('browse.upcoming')}</span>` : ''}</a></li>`
+	}
+
+	async function viewBrowse(g = settings.get('browseGame', 'all'), tab = null) {
+		if (g !== 'all' && !GAMES[g]) g = 'all'
+		settings.set('browseGame', g)
+		view.innerHTML = `<div class="browse">${rail(g)}<section class="browse-main" id="bm"><p class="loading-line">${t('browse.loadingSets')}</p></section></div>`
+		const main = $('#bm')
+		if (g === 'all') return browseAll(main)
+		return browseGame(main, g, tab)
+	}
+
+	async function browseAll(main) {
+		const lang = ui()
+		// Only the set lists (small files): prices and catalogs load when a set is opened
+		const all = {}
+		await Promise.all(GAME_IDS.map((g) => loadSets(g).then((s) => { all[g] = s }).catch(() => null)))
+		const games = GAME_IDS.filter((g) => all[g])
+		const tiles = games.map((g) => {
+			const sets = setsByDate(g, all[g]).filter((x) => GAMES[g].inLatest?.(x.s) ?? true)
+			const released = sets.find((x) => !isUpcoming(x.s)) ?? sets[0]
+			const cards = all[g].reduce((a, s) => a + (s.t || 0), 0)
+			return `<li><a class="gametile" href="#/g/${g}"><span class="badge ${BADGE[g]}" aria-hidden="true">${GAMES[g].short}</span>
+				<span class="main"><b>${esc(GAMES[g].name)}</b><span class="sub">${t('browse.gameStats', { cards: nf(cards), sets: nf(all[g].length) })}</span>
+				${released ? `<span class="sub">${esc(t('browse.latestOf', { name: setName(released.s, cardLangFor(g, released.s)) }))}</span>` : ''}</span></a></li>`
+		}).join('')
+		const latest = games.flatMap((g) => setsByDate(g, all[g]).filter((x) => !isUpcoming(x.s) && (GAMES[g].inLatest?.(x.s) ?? true)).slice(0, 8).map((x) => ({ g, x })))
+			.sort((a, b) => (b.x.s.d ?? '').localeCompare(a.x.s.d ?? '')).slice(0, 12)
+		main.innerHTML = `<h1>${t('browse.allTitle')}</h1>
+			<ul class="gametiles">${tiles}</ul>
+			<h2>${t('browse.latestAll')}</h2>
+			<ul class="sets">${latest.map(({ g, x }) => setRow(g, x, cardLangFor(g, x.s), { showGame: true })).join('')}</ul>`
+	}
+	/** Language used to show a set: the chosen card language when the set exists in it. */
+	function cardLangFor(g, set) {
+		const langs = GAMES[g].setLangs(set)
+		const l = cardLang(g)
+		return langs.includes(l) ? l : langs.includes(ui()) ? ui() : langs[0]
+	}
+
+	async function browseGame(main, g, tab) {
+		let sets
+		try { sets = await loadSets(g) } catch (e) { main.innerHTML = `<p class="empty">${esc(t('error.load', { msg: e.message }))}</p>`; return }
+		const themes = themesOf(g, ui(), sets)
+		const tabs = [['latest', t('browse.tab.latest')], ...themes.map((th) => [th.key, th.label]), ['trends', t('browse.tab.trends')]]
+		if (!tabs.some(([k]) => k === tab)) tab = settings.get('tab.' + g, 'latest')
+		if (!tabs.some(([k]) => k === tab)) tab = 'latest'
+		settings.set('tab.' + g, tab)
+		const ph = g === 'yugioh' ? t('browse.searchYgo') : g === 'onepiece' ? t('browse.searchOp') : t('browse.search', { game: GAMES[g].name })
+		main.innerHTML = `
+			<div class="gamehead"><h1>${esc(GAMES[g].name)}</h1></div>
+			<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
+				<input id="q" type="search" autocomplete="off" placeholder="${esc(ph)}" value="${esc(state.query)}" aria-label="${esc(ph)}"></label>
+			<div class="pills" role="tablist" id="pills">${tabs.map(([k, label]) => `<button role="tab" data-tab="${esc(k)}" aria-selected="${k === tab}">${esc(label)}</button>`).join('')}</div>
+			<div id="tabbody"></div>`
+		const body = $('#tabbody')
+		const showTab = async (k) => {
+			tab = k; settings.set('tab.' + g, k)
+			$$('#pills [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === k)))
+			if (k === 'trends') { body.innerHTML = `<p class="loading-line">${t('loading')}</p>`; body.innerHTML = await trendsHtml(g); return }
+			const list = k === 'latest' ? setsByDate(g, sets).filter((x) => GAMES[g].inLatest?.(x.s) ?? true) : themes.find((th) => th.key === k)?.sets ?? []
+			let shown = k === 'latest' ? 30 : 200
+			const render = () => {
+				body.innerHTML = `<ul class="sets">${list.slice(0, shown).map((x) => setRow(g, x, cardLangFor(g, x.s))).join('')}</ul>
+					${list.length > shown ? `<button class="btn block" id="more">${t('browse.more', { n: list.length - shown })}</button>` : ''}`
+				$('#more')?.addEventListener('click', () => { shown += 60; render() })
+			}
+			render()
+			history.replaceState(null, '', `#/g/${g}/${encodeURIComponent(k)}`)
+		}
+		$$('#pills [data-tab]').forEach((b) => b.addEventListener('click', () => { state.query = ''; $('#q').value = ''; showTab(b.dataset.tab) }))
+		$('#pills [aria-selected="true"]')?.scrollIntoView({ inline: 'center', block: 'nearest' })
+
+		// Search inside the game, in the chosen card language
 		const q = $('#q')
-		const render = async () => {
+		const lang = cardLang(g)
+		const search = async () => {
 			state.query = q.value
-			const box = $('#results')
-			if (!q.value.trim()) { box.innerHTML = await homeHtml(); return }
+			if (!q.value.trim()) return showTab(tab)
+			body.innerHTML = `<p class="loading-line">${t('loading')}</p>`
+			await loadCatalog(g, lang, (n) => { const el = body.querySelector('.loading-line'); if (el) el.textContent = t('loading.catalog', { game: GAMES[g].name, size: bytes(n) }) })
+			if (q.value !== state.query) return
 			const res = searchCards(g, lang, q.value)
-			box.innerHTML = res.length
+			body.innerHTML = res.length
 				? `<p class="muted small">${res.length === 60 ? t('search.first') : t('search.results', { n: res.length })}</p><ul class="rows">${res.map((c) => row(g, c, lang)).join('')}</ul>`
 				: `<p class="empty">${t('search.none')}</p>`
 		}
-		let tm; q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(render, 120) })
-		await render()
+		let tm; q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(search, 150) })
+		if (state.query) await search(); else await showTab(tab)
 	}
 
-	async function homeHtml() {
-		const g = state.game, lang = cardLang()
-		let html = ''
-		const binders = await store.binders()
-		const items = binders.flatMap((b) => b.items.map((it) => ({ ...it, binder: b.id })))
-		if (items.length) {
-			const st = await statsOf(items)
-			html += `<section class="summary"><div><span class="muted small">${t('home.collection')}</span><b>${fmtEur(st.value)}</b></div>
-				<span class="${st.change >= 0 ? 'up' : 'down'}">${t('home.change4w', { v: signedEur(st.change) })}</span></section>`
-			const recent = items.filter((it) => it.game === g).sort((a, b) => b.addedAt - a.addedAt).slice(0, 5)
-			const rows = []
-			for (const it of recent) { await loadCatalog(it.game, it.lang); const c = findCard(it.game, it.lang, it.id); if (c) rows.push(row(it.game, c, it.lang, { variant: it.variant })) }
-			if (rows.length) html += `<h2>${t('home.recent')}</h2><ul class="rows">${rows.join('')}</ul>`
-		} else {
-			html += `<p class="empty">${t('home.empty')} <a href="#/scan">${t('tab.scan')}</a></p>`
-		}
+	async function trendsHtml(g) {
+		const lang = cardLang(g)
+		await loadGame(g)
+		await loadCatalog(g, lang)
 		const scored = []
 		for (const c of G(g).catalogs[lang]) {
 			const v = defaultVariant(g, c); const tr = trendOf(g, c.i, v)
@@ -175,16 +245,71 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			const p = priceOf(g, c.i, v).value
 			if (p >= 20) scored.push([c, tr, p])
 		}
-		const list = (title, arr, fmt) => arr.length ? `<h2>${title}</h2><p class="muted small h2sub">${t('home.risk.sub')}</p><ul class="rows">${arr.map(([c, tr]) => row(g, c, lang, { extra: fmt ? `<span class="sub">${fmt(tr)}</span>` : '' })).join('')}</ul>` : ''
-		html += list(t('home.risk'), [...scored].sort((a, b) => b[1].down - a[1].down).slice(0, 6), (tr) => t('down30', { p: pct(tr.down) }))
-		html += list(t('home.rise'), [...scored].sort((a, b) => b[1].up - a[1].up).slice(0, 6), (tr) => t('up30', { p: pct(tr.up) }))
-		html += `<p class="muted small">${t('home.priceNote', { date: meta.rateDate })}</p>`
-		return html
+		if (!scored.length) return `<p class="empty">${t('card.trend.none')}</p>`
+		const list = (title, arr, fmt) => `<h2>${title}</h2><p class="muted small h2sub">${t('home.risk.sub')}</p>
+			<ul class="rows">${arr.map(([c, tr]) => row(g, c, lang, { extra: `<span class="sub">${fmt(tr)}</span>` })).join('')}</ul>`
+		return list(t('home.risk'), [...scored].sort((a, b) => b[1].down - a[1].down).slice(0, 10), (tr) => t('down30', { p: pct(tr.down) }))
+			+ list(t('home.rise'), [...scored].sort((a, b) => b[1].up - a[1].up).slice(0, 10), (tr) => t('up30', { p: pct(tr.up) }))
+			+ `<p class="muted small">${t('home.priceNote', { date: meta.rateDate })}</p>`
 	}
 
-	// ---------- card page ----------
+	async function viewSet(g, setId) {
+		if (!GAMES[g]) return viewBrowse()
+		view.innerHTML = `<div class="browse">${rail(g)}<section class="browse-main" id="bm"><p class="loading-line">${t('loading')}</p></section></div>`
+		const main = $('#bm')
+		try { await loadGame(g) } catch (e) { main.innerHTML = `<p class="empty">${esc(t('error.load', { msg: e.message }))}</p>`; return }
+		const si = G(g).sets.findIndex((s) => s.id === setId)
+		const s = G(g).sets[si]
+		if (!s) { main.innerHTML = `<p class="empty">${t('card.notFound')}</p>`; return }
+		const langs = GAMES[g].setLangs(s)
+		let lang = cardLangFor(g, s)
+		let { sort, dir } = settings.get('setSort', { sort: 'number', dir: 'asc' })
+		const tab = settings.get('tab.' + g, 'latest')
+		main.innerHTML = `
+			<p class="crumb"><a href="#/g/${g}/${encodeURIComponent(tab)}">‹ ${esc(GAMES[g].name)}</a></p>
+			<div class="sethead">${setLogo(g, s, lang)}<div><h1 id="setname">${esc(setName(s, lang))}</h1>
+				<p class="muted small">${esc([s.ab, s.d ? fmtDate(s.d) : '', s.t ? t('browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · '))}</p></div></div>
+			<div class="setctl">
+				${langs.length > 1 ? `<div class="seg" role="group" aria-label="${t('browse.lang')}">${langs.map((l) => `<button data-l="${l}" aria-pressed="${l === lang}">${langChip(l)}</button>`).join('')}</div>` : `<span class="flag">${langChip(lang)}</span>`}
+				<label class="small inline-label">${t('browse.sort')} <select id="sort">${['number', 'price', 'name'].map((k) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${t('browse.sort.' + k)}</option>`).join('')}</select></label>
+				<button class="tool" id="dir" aria-label="${t('browse.sort')}">${t(dir === 'asc' ? 'browse.asc' : 'browse.desc')}</button>
+			</div>
+			${g === 'onepiece' ? `<p class="muted small">${t('browse.onlyEn')}</p>` : ''}
+			<p class="muted small" id="setvalue"></p>
+			<ul class="cardgrid" id="grid"></ul>
+			<div id="gridmore"></div>`
+		let shown = 120
+		const render = async () => {
+			$('#grid').innerHTML = `<li class="loading-line">${t('loading')}</li>`
+			await loadCatalog(g, lang)
+			const cards = cardsOfSet(g, lang, si, sort, dir)
+			const total = cards.reduce((a, c) => a + (priceOf(g, c.i, defaultVariant(g, c)).value ?? 0), 0)
+			$('#setvalue').textContent = cards.length ? t('browse.setValue', { v: fmtEur(total) }) : ''
+			$('#setname').textContent = setName(s, lang)
+			if (!cards.length) { $('#grid').innerHTML = `<li class="empty">${t('browse.setEmpty')}</li>`; $('#gridmore').innerHTML = ''; return }
+			$('#grid').innerHTML = cards.slice(0, shown).map((c) => {
+				const p = priceOf(g, c.i, defaultVariant(g, c))
+				return `<li><a href="#/card/${g}/${lang}/${encodeURIComponent(c.i)}">${img(g, c, lang, 'low', 'gimg')}
+					<b>${esc(c.n)}</b><span class="sub">${esc(GAMES[g].numberLabel(c, s))}</span><span class="price">${priceHtml(p)}</span></a></li>`
+			}).join('')
+			$('#gridmore').innerHTML = cards.length > shown ? `<button class="btn block" id="more">${t('browse.more', { n: cards.length - shown })}</button>` : ''
+			$('#more')?.addEventListener('click', () => { shown += 120; render() })
+		}
+		$$('[data-l]', main).forEach((b) => b.addEventListener('click', () => {
+			lang = b.dataset.l; setCardLang(lang, g)
+			$$('[data-l]', main).forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+			render()
+		}))
+		$('#sort').addEventListener('change', (e) => { sort = e.target.value; settings.set('setSort', { sort, dir }); render() })
+		$('#dir').addEventListener('click', () => {
+			dir = dir === 'asc' ? 'desc' : 'asc'; settings.set('setSort', { sort, dir })
+			$('#dir').textContent = t(dir === 'asc' ? 'browse.asc' : 'browse.desc'); render()
+		})
+		await render()
+	}
+
 	async function viewCard(g, lang, id) {
-		if (!GAMES[g]) return viewSearch()
+		if (!GAMES[g]) return viewBrowse()
 		await loadCatalog(g, lang)
 		const card = findCard(g, lang, id)
 		if (!card) { view.innerHTML = `<p class="empty">${t('card.notFound')}</p>`; return }
@@ -193,6 +318,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 		let variant = defaultVariant(g, card)
 		const other = g === 'pokemon' && s.rg === 'ja' ? null : GAMES[g].langs.find((l) => l !== lang && l !== 'ja')
 		view.innerHTML = `
+			<p class="crumb"><a href="#/set/${g}/${encodeURIComponent(s.id)}">‹ ${esc(setName(s, lang))}</a></p>
 			<div class="card-head">
 				${img(g, card, lang, 'high', 'card-img')}
 				<div>
@@ -371,29 +497,26 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 
 	// ---------- scanner ----------
 	async function scanIndex() {
-		const g = state.game, lang = cardLang()
+		const g = state.scanGame, lang = cardLang(g)
 		const key = g + '|' + lang
 		if (state.indexes[key]) return state.indexes[key]
-		const langs = g === 'pokemon' && lang !== 'ja' ? [lang] : [lang]
-		const cats = {}
-		for (const l of langs) cats[l] = await loadCatalog(g, l)
+		const cats = { [lang]: await loadCatalog(g, lang) }
 		state.indexes = { [key]: GAMES[g].index(G(g).sets, cats) }   // keep only one index in memory
 		return state.indexes[key]
 	}
 
 	async function viewScan() {
-		const g = state.game
+		const g = state.scanGame
 		const mode = settings.get('scanMode', 'check')
-		const binders = await store.ensureDefault(t('binders.default'))
-		let target = settings.get('lastBinder', binders[0].id)
-		if (!binders.some((b) => b.id === target)) target = binders[0].id
+		const langs = GAMES[g].langs
 		view.innerHTML = `
+			<div class="pills" role="group" aria-label="${t('scan.game')}">${GAME_IDS.map((x) => `<button data-sg="${x}" aria-pressed="${x === g}">${esc(GAMES[x].name)}</button>`).join('')}</div>
 			<div class="scanbar">
 				<div class="seg" role="group" aria-label="${t('scan.mode')}">
 					<button data-mode="auto" aria-pressed="${mode === 'auto'}">${t('scan.mode.auto')}</button>
 					<button data-mode="check" aria-pressed="${mode === 'check'}">${t('scan.mode.check')}</button>
 				</div>
-				${langChips()}
+				${langs.length > 1 ? `<label class="small inline-label">${t('scan.cardLang')} <select id="clang">${langs.map((l) => `<option value="${l}" ${l === cardLang(g) ? 'selected' : ''}>${langChip(l)}</option>`).join('')}</select></label>` : ''}
 			</div>
 			<p class="muted small" id="mode-help">${t(mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp')}</p>
 			<div class="cam" id="cam">
@@ -408,34 +531,47 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 				<label class="tool" for="photo">${t('scan.photo')}</label><input id="photo" type="file" accept="image/*" hidden>
 			</div>
 			<p class="muted small" id="hint">${t('scan.hint')}</p>
-			<div class="inline"><label class="small" for="target">${t('scan.into')}</label><select id="target">${binders.map((b) => `<option value="${esc(b.id)}" ${b.id === target ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select></div>
+			<p class="muted small" id="dbline"></p>
 			<section id="proposal" class="proposal" hidden aria-live="polite"></section>
-			<section id="session"></section>`
+			<section id="recent"></section>
+			<div id="cartbar" class="cartbar" hidden></div>`
 		const st = $('#st')
 		const status = (key) => { st.textContent = t('scan.status.' + key); st.dataset.k = key; if (key === 'blur') $('#hint').textContent = t('scan.focusHint') }
+		$$('[data-sg]').forEach((b) => b.addEventListener('click', () => {
+			if (b.dataset.sg === state.scanGame) return
+			state.scanGame = b.dataset.sg; settings.set('scanGame', state.scanGame); state.indexes = {}
+			route()
+		}))
 		$$('[data-mode]').forEach((b) => b.addEventListener('click', () => {
 			settings.set('scanMode', b.dataset.mode)
 			$$('[data-mode]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
 			$('#mode-help').textContent = t(b.dataset.mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp')
 		}))
-		bindLangChips(view, () => { state.indexes = {} })
-		$('#target').addEventListener('change', (e) => { target = e.target.value; settings.set('lastBinder', target) })
-		renderSession()
+		$('#clang')?.addEventListener('change', (e) => { setCardLang(e.target.value, g); state.indexes = {} })
+		renderRecent(); renderCartBar()
 
 		const scanner = new Scanner({
 			video: $('#cam video'), container: $('#cam'), guide: $('#guide'),
 			onStatus: status,
 			getIndex: scanIndex,
-			getContext: () => ({ game: state.game, lang: cardLang() }),
-			onResult: (r) => handleResult(r, { scanner, getTarget: () => target }),
+			getContext: () => ({ game: state.scanGame, lang: cardLang(state.scanGame) }),
+			onResult: (r) => handleResult(r, { scanner }),
 		})
 		state.scanner = scanner
 		state.cleanup = () => { scanner.stop(); state.scanner = null }
+
+		// Each time the scanner opens: is a newer nightly build online? If so, reload catalogs and prices
+		status('checking')
+		const updated = await checkUpdate()
+		if (updated) { state.indexes = {}; toast(t('scan.updated', { date: fmtDate(updated) })) }
+		if (meta.built && $('#dbline')) $('#dbline').textContent = t('scan.dbDate', { date: new Date(meta.built).toLocaleString(ui() === 'en' ? 'en-GB' : 'fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) })
+		if (!location.hash.startsWith('#/scan') || state.scanner !== scanner) return
 
 		status('catalog')
 		await scanIndex()
 		status('ocr')
 		await getOcr()
+		if (state.scanner !== scanner) return
 		status('start')
 		try {
 			await scanner.start(settings.get('camera', null) || undefined)
@@ -463,8 +599,8 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			status('reading')
 			try {
 				const card = await photoToCard(f)
-				const r = await readCard(card, state.game, cardLang(), await scanIndex())
-				await handleResult({ ...r, picture: card, fromPhoto: true }, { scanner, getTarget: () => target })
+				const r = await readCard(card, state.scanGame, cardLang(state.scanGame), await scanIndex())
+				await handleResult({ ...r, picture: card, fromPhoto: true }, { scanner })
 			} finally {
 				if (location.hash.startsWith('#/scan')) { try { await scanner.start(settings.get('camera', null) || undefined); status('looking') } catch { st.textContent = t('scan.noCamera') } }
 			}
@@ -496,47 +632,47 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 		tb.onclick = async () => { const on = tb.getAttribute('aria-pressed') !== 'true'; await scanner.setTorch(on); tb.setAttribute('aria-pressed', String(on)) }
 	}
 
-	/** Decides what to do with a recognized card: add it (auto mode, certain) or ask first. */
-	async function handleResult(r, { scanner, getTarget }) {
+	/** Decides what to do with a recognized card: straight to the basket (auto mode, certain) or ask first. */
+	async function handleResult(r, { scanner }) {
 		const top = r.results[0]
 		const auto = settings.get('scanMode', 'check') === 'auto'
-		if (auto && r.strong && !r.fromPhoto) { await addScanned(top, r, getTarget()); return }
+		if (auto && r.strong && !r.fromPhoto) { toCart(top, r); return }
 		scanner.pause()
-		await propose(r, getTarget)
+		await propose(r)
 		scanner.resume()
 	}
 
 	function resultLang(r, m) {
-		const g = GAMES[state.game]
-		if (state.game === 'pokemon' && m.lang === 'ja') return 'ja'
+		const g = GAMES[state.scanGame]
+		if (state.scanGame === 'pokemon' && m.lang === 'ja') return 'ja'
 		return r.parsed?.lang && g.langs.includes(r.parsed.lang) ? r.parsed.lang : m.lang
 	}
 
-	async function addScanned(m, r, binderId) {
-		const g = state.game, lang = resultLang(r, m)
+	function toCart(m, r) {
+		const g = state.scanGame, lang = resultLang(r, m)
 		const variant = defaultVariant(g, m.card)
-		const key = await store.addItem(binderId, { game: g, id: m.card.i, lang, variant, condition: 'NM', qty: 1 })
+		cart.add({ game: g, id: m.card.i, lang, variant, binderId: settings.get('lastBinder', null) })
 		ads.recordScan()
 		navigator.vibrate?.(40)
-		state.session.unshift({ uid: Date.now() + Math.random(), key, binderId, game: g, lang, card: m.card, variant, value: priceOf(g, m.card.i, variant).value })
-		renderSession()
-		toast(t('scan.added', { name: m.card.n }))
+		renderRecent()
+		toast(t('cart.added', { name: m.card.n }))
 	}
 
-	function propose(r, getTarget) {
+	function propose(r) {
 		return new Promise((resolve) => {
 			const box = $('#proposal')
 			if (!box) return resolve()
-			const g = state.game
+			const g = state.scanGame
 			let i = 0
 			const read = [r.texts?.code, r.texts?.name].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim()
 			const shot = (() => { try { const c = document.createElement('canvas'); c.width = 126; c.height = 176; c.getContext('2d').drawImage(r.picture, 0, 0, 126, 176); return c.toDataURL('image/jpeg', 0.7) } catch { return '' } })()
+			$('#cartbar')?.setAttribute('data-under', '1')
 			const render = () => {
 				const m = r.results[i]
 				box.hidden = false
 				if (!m) {
 					box.innerHTML = `<h2>${t('scan.notFound')}</h2><p class="ocr-raw">${esc(t('scan.read', { text: read || '—' }))}</p>
-						<div class="actions"><a class="btn" href="#/" id="pr-search">${t('scan.searchInstead')}</a><button class="btn primary" id="pr-skip">${t('scan.skip')}</button></div>`
+						<div class="actions"><a class="btn" href="#/g/${g}" id="pr-search">${t('scan.searchInstead')}</a><button class="btn primary" id="pr-skip">${t('scan.skip')}</button></div>`
 					$('#pr-skip').onclick = done
 					$('#pr-search').onclick = () => { state.query = r.texts?.name?.trim() ?? ''; done() }
 					return
@@ -550,52 +686,154 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 						${shot ? `<img class="thumb" src="${shot}" alt="">` : ''}
 						${img(g, m.card, lang, 'low')}
 						<div><b>${esc(m.card.n)}</b><span class="sub"><span class="flag">${langChip(lang)}</span> ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(m.card, s))}</span>
-							<span class="price">${fmtEur(priceOf(g, m.card.i, v).value)}</span></div>
+							<span class="price">${priceHtml(priceOf(g, m.card.i, v))}</span></div>
 					</div>
 					${r.results.length > 1 ? `<p class="small muted">${t('scan.other')}</p><div class="seg wrap">${r.results.map((x, j) => j === i ? '' : `<button data-alt="${j}">${esc(x.card.n)} · ${esc(GAMES[g].numberLabel(x.card, G(g).sets[x.card.s]))}</button>`).join('')}</div>` : ''}
 					<p class="ocr-raw">${esc(t('scan.read', { text: read || '—' }))}</p>
-					<div class="actions"><button class="btn" id="pr-skip">${t('scan.skip')}</button><button class="btn primary" id="pr-ok">${t('scan.confirm')}</button></div>`
+					<div class="actions"><button class="btn" id="pr-skip">${t('scan.skip')}</button><button class="btn primary" id="pr-ok">${t('scan.toCart')}</button></div>`
 				$$('[data-alt]', box).forEach((b) => b.addEventListener('click', () => { i = Number(b.dataset.alt); render() }))
-				$('#pr-ok').onclick = async () => { await addScanned(r.results[i], r, getTarget()); done() }
+				$('#pr-ok').onclick = () => { toCart(r.results[i], r); done() }
 				$('#pr-skip').onclick = done
 				$('#pr-ok').focus({ preventScroll: true })
 			}
-			const done = () => { box.hidden = true; box.innerHTML = ''; resolve() }
+			const done = () => { box.hidden = true; box.innerHTML = ''; $('#cartbar')?.removeAttribute('data-under'); resolve() }
 			render()
 		})
 	}
 
-	function renderSession() {
-		const box = $('#session'); if (!box) return
-		if (!state.session.length) { box.innerHTML = ''; return }
-		const total = state.session.reduce((a, s) => a + (s.value ?? 0), 0)
-		box.innerHTML = `
-			<div class="session-head"><h2>${t('scan.session', { n: state.session.length, v: fmtEur(total) })}</h2><button class="btn" id="sess-end">${t('scan.finish')}</button></div>
-			<ul class="rows">${state.session.map((s) => `${row(s.game, s.card, s.lang, { variant: s.variant })}<li class="qty"><button class="btn small" data-undo="${s.uid}">${t('scan.undo')}</button></li>`).join('')}</ul>`
-		$$('[data-undo]').forEach((b) => b.addEventListener('click', async () => {
-			const s = state.session.find((x) => String(x.uid) === b.dataset.undo)
-			await store.removeOne(s.binderId, s.key)
-			state.session = state.session.filter((x) => x !== s); renderSession()
-		}))
-		$('#sess-end').onclick = endSession
-	}
-	// End of a session = natural break: the only moment an ad may show
-	async function endSession() {
-		state.session = []; renderSession()
-		state.scanner?.pause()
-		await ads.atNaturalBreak()
-		state.scanner?.resume({ unlock: true })
+	/** The last cards put in the basket, with a button to take one back out. */
+	async function renderRecent() {
+		const box = $('#recent'); if (!box) return
+		const items = cart.list().slice(0, 5)
+		if (!items.length) { box.innerHTML = ''; return }
+		const rows = []
+		for (const it of items) {
+			try { await loadCatalog(it.game, it.lang) } catch { continue }
+			const c = findCard(it.game, it.lang, it.id)
+			if (c) rows.push(`${row(it.game, c, it.lang, { variant: it.variant })}<li class="qty"><button class="btn small" data-rm="${esc(it.uid)}">${t('cart.remove')}</button></li>`)
+		}
+		if (!$('#recent')) return
+		box.innerHTML = `<h2>${t('cart.recent')}</h2><ul class="rows">${rows.join('')}</ul>`
+		$$('[data-rm]', box).forEach((b) => b.addEventListener('click', () => { cart.remove(b.dataset.rm); renderRecent() }))
 	}
 
-	// ---------- settings ----------
-	async function viewSettings() {
-		for (const g of GAME_IDS) await loadGame(g).catch(() => {})
+	async function cartValue(items) {
+		let v = 0
+		for (const it of items) {
+			try { await loadGame(it.game) } catch { continue }
+			v += (priceOf(it.game, it.id, it.variant).value ?? 0) * (it.qty ?? 1)
+		}
+		return v
+	}
+	async function renderCartBar() {
+		const bar = $('#cartbar'); if (!bar) return
+		const items = cart.list()
+		if (!items.length) { bar.hidden = true; return }
+		const v = await cartValue(items)
+		if (!$('#cartbar')) return
+		bar.hidden = false
+		bar.innerHTML = `<span>${t('cart.bar', { n: cart.count(), v: fmtEur(v) })}</span><a class="btn primary" href="#/cart">${t('cart.open')}</a>`
+	}
+
+	// ---------- basket ----------
+	async function viewCart() {
+		const binders = await store.ensureDefault(t('binders.default'))
+		const ids = new Set(binders.map((b) => b.id))
+		// No binder yet (first scan) or one deleted since: the last binder used, else the first one
+		const last = settings.get('lastBinder', null)
+		const fallback = ids.has(last) ? last : binders[0].id
+		for (const it of cart.list()) if (!it.binderId || !ids.has(it.binderId)) cart.update(it.uid, { binderId: fallback })
+		const items = cart.list()
+		if (!items.length) {
+			view.innerHTML = `<h1>${t('cart.title')}</h1><p class="empty">${t('cart.empty')}</p><a class="btn primary block" href="#/scan">${t('tab.scan')}</a>`
+			return
+		}
+		view.innerHTML = `<h1>${t('cart.title')}</h1><p class="loading-line">${t('loading')}</p>`
+		for (const k of new Set(items.map((i) => i.game + '|' + i.lang))) { const [g, l] = k.split('|'); try { await loadCatalog(g, l) } catch { /* shown without details */ } }
+		const options = (sel) => `<option value="" ${sel ? '' : 'selected'}>${t('cart.pick')}</option>${binders.map((b) => `<option value="${esc(b.id)}" ${b.id === sel ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}<option value="__new">+ ${t('cart.newBinder')}…</option>`
+		const total = await cartValue(items)
+		const missing = items.filter((i) => !i.binderId).length
+		view.innerHTML = `
+			<h1>${t('cart.title')}</h1>
+			<p class="muted">${t('cart.bar', { n: cart.count(), v: fmtEur(total) })}</p>
+			<div class="inline"><label class="small" for="allb">${t('cart.allInto')}</label><select id="allb">${options(null)}</select></div>
+			<ul class="cartlist">${items.map((it) => {
+				const c = findCard(it.game, it.lang, it.id)
+				const s = c ? G(it.game).sets[c.s] : null
+				const p = c ? priceOf(it.game, it.id, it.variant) : { value: null }
+				return `<li class="cartline">
+					${c ? `<a href="#/card/${it.game}/${it.lang}/${encodeURIComponent(it.id)}">${img(it.game, c, it.lang)}</a>` : '<span class="thumb"></span>'}
+					<div class="main">
+						<b>${esc(c?.n ?? it.id)}</b>
+						<span class="sub"><span class="flag">${langChip(it.lang)}</span> ${esc(GAMES[it.game].name)}${s ? ' · ' + esc(setName(s, it.lang)) + ' · ' + esc(GAMES[it.game].numberLabel(c, s)) : ''}</span>
+						<span class="price">${priceHtml(p, it.qty ?? 1)}</span>
+						<label class="small inline-label">${t('cart.into')} <select data-b="${esc(it.uid)}">${options(it.binderId)}</select></label>
+					</div>
+					<button class="btn small" data-rm="${esc(it.uid)}">${t('cart.remove')}</button>
+				</li>`
+			}).join('')}</ul>
+			<div class="sticky-add">
+				${missing ? `<p class="small down">${t('cart.missing', { n: missing })}</p>` : ''}
+				<button class="btn primary block" id="validate" ${missing ? 'disabled' : ''}>${t('cart.validate', { n: cart.count() })}</button>
+			</div>
+			<div class="actions"><a class="btn" href="#/scan">${t('cart.continue')}</a><button class="btn danger" id="clear">${t('cart.clear')}</button></div>`
+		const pick = async (value) => (value === '__new' ? (await newBinderSheet())?.id ?? null : value || null)
+		$('#allb').addEventListener('change', async (e) => {
+			const id = await pick(e.target.value)
+			if (id) { cart.setAllBinders(id); settings.set('lastBinder', id) }
+			viewCart()
+		})
+		$$('[data-b]').forEach((sel) => sel.addEventListener('change', async () => {
+			const id = await pick(sel.value)
+			cart.update(sel.dataset.b, { binderId: id })
+			if (id) settings.set('lastBinder', id)
+			viewCart()
+		}))
+		$$('[data-rm]').forEach((b) => b.addEventListener('click', () => { cart.remove(b.dataset.rm); viewCart() }))
+		$('#validate').addEventListener('click', async () => {
+			$('#validate').disabled = true
+			const n = await cart.commit()
+			// Filing the basket closes a scanning session: the one moment an ad may show
+			await ads.atNaturalBreak()
+			toast(t('cart.done', { n }))
+			location.hash = '#/binders'
+		})
+		$('#clear').addEventListener('click', () => {
+			const btn = $('#clear')
+			if (!btn.dataset.confirm) { btn.dataset.confirm = '1'; btn.textContent = t('cart.clearConfirm'); return }
+			cart.clear(); toast(t('cart.cleared')); viewCart()
+		})
+	}
+
+	// ---------- profile (account, collection value, then the settings) ----------
+	async function viewProfile() {
+		const binders = await store.binders()
+		const items = binders.flatMap((b) => b.items)
+		for (const g of new Set(items.map((i) => i.game))) await loadGame(g).catch(() => {})
+		const st = await statsOf(items)
+		const perGame = GAME_IDS.map((g) => ({ g, items: items.filter((i) => i.game === g) })).filter((x) => x.items.length)
+		const perGameStats = await Promise.all(perGame.map(async (x) => ({ ...x, st: await statsOf(x.items) })))
+		const name = profile.name()
 		const lines = GAME_IDS.filter((g) => G(g)).map((g) => t('settings.data.game', { game: GAMES[g].name, usd: fmtDay(G(g).usdUpdated), eur: fmtDate(G(g).eurUpdated) }))
 		const models = GAME_IDS.filter((g) => G(g)?.trendMeta?.metrics).map((g) => { const m = G(g).trendMeta.metrics.down; return t('settings.model', { game: GAMES[g].name, auc: m.auc_test, top: pct(m.top_decile_observed_rate), base: pct(m.base_rate_test) }) })
 		view.innerHTML = `<div class="settings">
-			<h1>${t('settings.title')}</h1>
-			<section><h2>${t('settings.uiLang')}</h2><div class="seg">${UI_LANGS.map((l) => `<button data-ui="${l}" aria-pressed="${l === uiLang()}">${l === 'fr' ? 'Français' : 'English'}</button>`).join('')}</div></section>
-			<section><h2>${t('settings.ads')}</h2>
+			<section class="profilehead">
+				<span class="avatar" aria-hidden="true">${esc((name || '?').slice(0, 1).toUpperCase())}</span>
+				<div><h1>${esc(name || t('profile.noName'))}</h1><p class="muted small">${t('profile.local')}</p></div>
+			</section>
+			<form id="pf" class="inline"><input id="pf-name" type="text" maxlength="40" value="${esc(name)}" placeholder="${esc(t('profile.namePh'))}" aria-label="${esc(t('profile.name'))}"><button class="btn">${t('profile.save')}</button></form>
+			<dl class="kpis">
+				<div><dt>${t('profile.total')}</dt><dd>${fmtEur(st.value)}</dd></div>
+				<div><dt>${t('profile.cards')}</dt><dd>${nf(st.count)}</dd></div>
+				<div><dt>${t('profile.binders')}</dt><dd>${nf(binders.length)}</dd></div>
+			</dl>
+			${perGameStats.length ? `<h2>${t('profile.byGame')}</h2><ul class="rows">${perGameStats.map(({ g, st: s }) => `<li><a class="row plain" href="#/binders">
+				<span class="badge ${BADGE[g]}" aria-hidden="true">${GAMES[g].short}</span>
+				<span class="main"><b>${esc(GAMES[g].name)}</b><span class="sub">${t('profile.count', { n: nf(s.count) })}</span></span>
+				<span class="price">${fmtEur(s.value)}<small class="${s.change >= 0 ? 'up' : 'down'}">${t('binders.change', { v: signedEur(s.change) })}</small></span></a></li>`).join('')}</ul>` : ''}
+			<h2 class="section-title">${t('profile.settings')}</h2>
+			<section><h3>${t('settings.uiLang')}</h3><div class="seg">${UI_LANGS.map((l) => `<button data-ui="${l}" aria-pressed="${l === uiLang()}">${l === 'fr' ? 'Français' : 'English'}</button>`).join('')}</div></section>
+			<section><h3>${t('settings.ads')}</h3>
 				${ads.premium
 					? `<p>${t('settings.ads.premium')}</p><button class="btn" id="unbuy">${t('settings.ads.reset')}</button>`
 					: `<p>${t('settings.ads.rule', { s: CONFIG.adSkipSeconds, n: CONFIG.adEveryScans })}</p>
@@ -603,24 +841,25 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 						<button class="btn primary block" id="buy">${t('settings.ads.buy', { price: CONFIG.premiumPrice })}</button>
 						<p class="muted small">${t('settings.ads.sim')}</p>`}
 			</section>
-			<section><h2>${t('settings.backup')}</h2><p>${t('settings.backup.text')}</p>
+			<section><h3>${t('settings.backup')}</h3><p>${t('settings.backup.text')}</p>
 				<div class="inline wrap"><button class="btn" id="exp">${t('settings.export')}</button><button class="btn" id="copy">${t('settings.copy')}</button><label class="btn" for="imp-file">${t('settings.import')}</label><input type="file" id="imp-file" accept="application/json,.json" hidden></div>
 				<details><summary class="small">${t('settings.paste')}</summary><textarea id="imp-text"></textarea><button class="btn" id="imp-go">${t('settings.importText')}</button></details>
 			</section>
-			<section><h2>${t('settings.data')}</h2>
+			<section><h3>${t('settings.data')}</h3>
 				<p class="small">${t('settings.data.rate', { r: meta.usdPerEur, d: meta.rateDate, b: fmtDate(meta.built) })}</p>
 				${lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
 				${models.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
 				<p class="small muted">${t('settings.sources')}</p>
 			</section>
-			<section><h2>${t('settings.reset')}</h2><button class="btn danger" id="wipe">${t('settings.wipe')}</button></section></div>`
-		$$('[data-ui]').forEach((b) => b.addEventListener('click', () => { setUiLang(b.dataset.ui); renderHeader(); viewSettings() }))
+			<section><h3>${t('settings.reset')}</h3><button class="btn danger" id="wipe">${t('settings.wipe')}</button></section></div>`
+		$('#pf').addEventListener('submit', (e) => { e.preventDefault(); profile.setName($('#pf-name').value); toast(t('profile.saved')); viewProfile() })
+		$$('[data-ui]').forEach((b) => b.addEventListener('click', () => { setUiLang(b.dataset.ui); renderHeader(); viewProfile() }))
 		$('#buy')?.addEventListener('click', () => openSheet(`<h2>${t('buy.title')}</h2><p>${t('buy.text', { price: CONFIG.premiumPrice })}</p><p class="muted small">${t('buy.sim')}</p>
 			<div class="actions"><button class="btn" id="b-x">${t('add.cancel')}</button><button class="btn primary" id="b-ok">${t('buy.ok')}</button></div>`, () => {
 			$('#b-x').onclick = closeSheet
-			$('#b-ok').onclick = async () => { await ads.buyPremium(); closeSheet(); toast(t('buy.done')); viewSettings() }
+			$('#b-ok').onclick = async () => { await ads.buyPremium(); closeSheet(); toast(t('buy.done')); viewProfile() }
 		}))
-		$('#unbuy')?.addEventListener('click', () => { ads.resetPremium(); viewSettings() })
+		$('#unbuy')?.addEventListener('click', () => { ads.resetPremium(); viewProfile() })
 		$('#exp').onclick = async () => {
 			const blob = new Blob([await store.exportAll()], { type: 'application/json' })
 			const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `classeur-tcg-${new Date().toLocaleDateString('fr-CA')}.json`; a.click()
@@ -634,33 +873,35 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			const btn = $('#wipe')
 			if (!btn.dataset.confirm) { btn.dataset.confirm = '1'; btn.textContent = t('settings.wipeConfirm'); return }
 			for (const b of await store.binders()) await store.remove(b.id)
-			toast(t('settings.wiped')); viewSettings()
+			toast(t('settings.wiped')); viewProfile()
 		}
 	}
 
 	// ---------- router ----------
 	async function route() {
 		state.cleanup?.(); state.cleanup = null
-		if (state.session.length && !location.hash.startsWith('#/scan')) { state.session = []; await ads.atNaturalBreak() }
 		const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
-		const tab = { '': 'search', card: 'search', scan: 'scan', binders: 'binders', binder: 'binders', settings: 'settings' }[parts[0]] ?? 'search'
+		const tab = { '': 'search', g: 'search', set: 'search', card: 'search', scan: 'scan', cart: 'scan', binders: 'binders', binder: 'binders', profile: 'profile', settings: 'profile' }[parts[0]] ?? 'search'
 		$$('.tabs a').forEach((a) => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current') })
+		if (parts[0] !== 'g' && parts[0] !== 'card') state.query = ''
 		try {
 			if (parts[0] === 'card') await viewCard(parts[1], parts[2], parts[3])
+			else if (parts[0] === 'g') await viewBrowse(parts[1], parts[2])
+			else if (parts[0] === 'set') await viewSet(parts[1], parts[2])
 			else if (parts[0] === 'scan') await viewScan()
+			else if (parts[0] === 'cart') await viewCart()
 			else if (parts[0] === 'binders') await viewBinders()
 			else if (parts[0] === 'binder') await viewBinder(parts[1])
-			else if (parts[0] === 'settings') await viewSettings()
-			else await viewSearch()
+			else if (parts[0] === 'profile' || parts[0] === 'settings') await viewProfile()
+			else await viewBrowse()
 		} catch (e) {
 			console.error(e)
 			view.innerHTML = `<p class="empty">${esc(t('error.generic', { msg: e.message }))}</p>`
 		}
-		if (parts[0]) window.scrollTo(0, 0)
+		if (parts[0] && parts[0] !== 'g') window.scrollTo(0, 0)
 	}
 	window.addEventListener('hashchange', route)
 
-	// ---------- start: language on first launch ----------
 	function welcome() {
 		return new Promise((resolve) => {
 			const el = $('#welcome')
@@ -668,7 +909,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			el.innerHTML = `<div><div class="logo-big">${$('.brand svg').outerHTML}</div>
 				<h1>Langue de l'appli · App language</h1>
 				<div class="choices"><button class="choice" data-l="fr">Français</button><button class="choice" data-l="en">English</button></div>
-				<p class="muted small">Modifiable dans Réglages · You can change it in Settings</p></div>`
+				<p class="muted small">Modifiable dans Profil · You can change it in Profile</p></div>`
 			$$('[data-l]', el).forEach((b) => b.addEventListener('click', () => { setUiLang(b.dataset.l); el.hidden = true; el.innerHTML = ''; resolve() }))
 			el.querySelector('button').focus()
 		})

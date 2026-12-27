@@ -8,7 +8,8 @@ const cache = new Map()
 async function getJson(path, onProgress) {
 	if (cache.has(path)) return cache.get(path)
 	const p = (async () => {
-		const res = await fetch(CONFIG.dataBase + path)
+		// The build date in the address: a new nightly build is never served from an old cache
+		const res = await fetch(CONFIG.dataBase + path + (meta.built ? '?v=' + encodeURIComponent(meta.built) : ''))
 		if (!res.ok) throw new Error(`${path}: ${res.status}`)
 		if (!onProgress || !res.body) return res.json()
 		const reader = res.body.getReader(); const chunks = []; let got = 0
@@ -29,9 +30,29 @@ export const meta = { usdPerEur: 1.0704, rateDate: '2026-12-18' }
 const G = {}           // per-game data, loaded on demand
 export const game = (g) => G[g]
 
-export async function loadMeta() {
-	Object.assign(meta, (await optional('meta.json')) ?? {})
+async function freshMeta() {
+	const res = await fetch(CONFIG.dataBase + 'meta.json?t=' + Date.now(), { cache: 'no-store' })
+	if (!res.ok) throw new Error('meta.json: ' + res.status)
+	return res.json()
 }
+export async function loadMeta() {
+	try { Object.assign(meta, await freshMeta()) } catch { /* offline: the built-in rate */ }
+}
+/**
+ * Called each time the scanner opens: if a newer nightly build is online, forget everything loaded
+ * so the next reads fetch the new catalogs and prices. Returns the new build date, or null.
+ */
+export async function checkUpdate() {
+	let m
+	try { m = await freshMeta() } catch { return null }
+	const changed = !!m.built && m.built !== meta.built
+	Object.assign(meta, m)
+	if (changed) { cache.clear(); for (const k of Object.keys(G)) delete G[k] }
+	return changed ? m.built : null
+}
+
+/** Only the list of sets (small file): enough for the browse pages. */
+export const loadSets = (g) => getJson(`${g}/sets.json`)
 
 export async function loadGame(g) {
 	if (G[g]?.ready) return G[g]
@@ -56,7 +77,7 @@ export async function loadCatalog(g, lang, onProgress) {
 	cards.forEach((c, i) => {
 		byId.set(c.i, c)
 		const s = d.sets[c.s]
-		idx[i] = fold(c.n) + ' | ' + fold(setName(s, lang)) + ' ' + (s.ab ?? '').toLowerCase() + ' ' + s.id.toLowerCase() + (g === 'yugioh' ? ' ' + c.l.toLowerCase() : '')
+		idx[i] = fold(c.n) + ' | ' + fold(setName(s, lang)) + ' ' + (s.ab ?? '').toLowerCase() + ' ' + s.id.toLowerCase() + (g === 'yugioh' || g === 'onepiece' ? ' ' + c.l.toLowerCase() : '')
 	})
 	d.catalogs[lang] = cards; d.byId[lang] = byId; d.search[lang] = idx
 	return cards
@@ -191,7 +212,40 @@ export async function historyOf(g, card) {
 	const [usd, eur] = await Promise.all([optional(`${g}/history/${setId}.json`), optional(`${g}/eur-history/${setId}.json`)])
 	const decode = (enc) => { let d = 0; return enc.d.map((dd, i) => { d += dd; return [d, enc.p[i] / 100] }) }
 	const out = {}
-	for (const [vt, enc] of Object.entries(usd?.c?.[card.l] ?? {})) (out[vt] ??= {}).usd = decode(enc)
-	for (const [vt, enc] of Object.entries(eur?.c?.[card.l] ?? {})) (out[vt] ??= {}).eur = decode(enc)
+	const key = GAMES[g].histKey?.(card) ?? card.l
+	for (const [vt, enc] of Object.entries(usd?.c?.[key] ?? {})) (out[vt] ??= {}).usd = decode(enc)
+	for (const [vt, enc] of Object.entries(eur?.c?.[key] ?? {})) (out[vt] ??= {}).eur = decode(enc)
 	return out
+}
+
+// ---------- browsing: sets, themes, cards of a set ----------
+const today = () => new Date().toISOString().slice(0, 10)
+export const isUpcoming = (set) => !!set.d && set.d > today()
+/** Sets newest first. */
+export function setsByDate(g, sets = G[g]?.sets ?? []) {
+	return sets.map((s, i) => ({ s, i })).sort((a, b) => (b.s.d ?? '').localeCompare(a.s.d ?? '') || b.i - a.i)
+}
+/** Themes of a game, the one with the newest set first: [{ key, label, sets: [{s, i}] }] */
+export function themesOf(g, ui, sets = G[g]?.sets ?? []) {
+	const map = new Map()
+	for (const x of setsByDate(g, sets)) {
+		const key = GAMES[g].theme(x.s)
+		if (!map.has(key)) map.set(key, { key, label: GAMES[g].themeLabel(key, x.s, ui), sets: [] })
+		map.get(key).sets.push(x)
+	}
+	return [...map.values()]
+}
+const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+/** Cards of one set, sorted by number, price or name. */
+export function cardsOfSet(g, lang, setIndex, sort = 'number', dir = 'asc') {
+	const cards = G[g].catalogs[lang]?.filter((c) => c.s === setIndex) ?? []
+	const price = (c) => priceOf(g, c.i, defaultVariant(g, c)).value ?? -1
+	const cmp = {
+		number: (a, b) => collator.compare(a.l, b.l) || collator.compare(a.i, b.i),
+		price: (a, b) => price(a) - price(b) || collator.compare(a.l, b.l),
+		name: (a, b) => collator.compare(a.n, b.n) || collator.compare(a.l, b.l),
+	}[sort] ?? ((a, b) => collator.compare(a.l, b.l))
+	cards.sort(cmp)
+	if (dir === 'desc') cards.reverse()
+	return cards
 }

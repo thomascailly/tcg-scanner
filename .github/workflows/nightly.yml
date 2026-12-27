@@ -7,7 +7,7 @@ on:
     inputs:
       games:
         description: 'Games to build (space separated)'
-        default: 'pokemon mtg yugioh'
+        default: 'pokemon mtg yugioh onepiece'
   push:
     branches: [main]
     paths: ['app/**', 'scripts/**', '.github/workflows/nightly.yml']
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      GAMES: ${{ inputs.games || 'pokemon mtg yugioh' }}
+      GAMES: ${{ inputs.games || 'pokemon mtg yugioh onepiece' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -46,7 +46,7 @@ jobs:
       - name: Build data
         run: bash scripts/build-all.sh
       - name: Recognition tests
-        run: node scripts/test-ocr-match.mjs build/data/pokemon build/data/mtg build/data/yugioh
+        run: node scripts/test-ocr-match.mjs build/data/pokemon build/data/mtg build/data/yugioh build/data/onepiece
       - name: Archive today's Cardmarket snapshot
         run: |
           git config user.name "github-actions[bot]"

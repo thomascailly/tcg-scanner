@@ -1,14 +1,15 @@
 // Recognition tests (OCR text -> card) on the real catalogs.
-// Usage: node scripts/test-ocr-match.mjs build/data/pokemon [build/data/mtg] [build/data/yugioh]
+// Usage: node scripts/test-ocr-match.mjs build/data/pokemon [build/data/mtg] [build/data/yugioh] [build/data/onepiece]
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey } from '../app/js/ocr-match.js'
+import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey, parseOpText, buildOpIndex, matchOp } from '../app/js/ocr-match.js'
 import { existsSync } from 'node:fs'
 
 const DATA = process.argv[2] ?? 'build/data/pokemon'
 const MTG = process.argv[3]
 const YGO = process.argv[4]
+const OP = process.argv[5]
 const j = (f) => JSON.parse(readFileSync(join(DATA, f), 'utf8'))
 const sets = j('sets.json')
 const catalogs = { en: j('catalog-en.json'), fr: j('catalog-fr.json'), ja: j('catalog-ja.json') }
@@ -108,6 +109,30 @@ if (YGO && existsSync(join(YGO, 'catalog-en.json'))) {
 	t('Yu-Gi-Oh! : par passcode', () => {
 		const r = matchYgo(parseYgoText('55144522'), 'Pot of Greed', 'en', yi, ys)
 		assert.ok(r.length && r[0].card.pc === 55144522)
+	})
+}
+
+t('One Piece : lecture du code', () => {
+	assert.equal(parseOpText('OPO1-O25 SR').key, 'OP01-025')
+	assert.equal(parseOpText('0P01-001 L').key, 'OP01-001')
+	assert.equal(parseOpText('ST38 - 002 C').key, 'ST38-002')
+	assert.equal(parseOpText('P-O75').key, 'P-075')
+	assert.equal(parseOpText('rien').key, null)
+})
+if (OP && existsSync(join(OP, 'catalog-en.json'))) {
+	const oi = buildOpIndex({ en: JSON.parse(readFileSync(join(OP, 'catalog-en.json'), 'utf8')) })
+	t('One Piece : Roronoa Zoro OP01-025 par code', () => {
+		const r = matchOp(parseOpText('OP01-025 SR'), '', 'en', oi)
+		assert.equal(r[0].card.i, 'OP01-025'); assert.equal(r[0].card.n, 'Roronoa Zoro')
+	})
+	t('One Piece : version normale avant la parallèle', () => {
+		const r = matchOp(parseOpText('OP01-024'), '', 'en', oi)
+		assert.ok(r.length >= 2, JSON.stringify(r.map((x) => x.card.i)))
+		assert.equal(r[0].card.i, 'OP01-024'); assert.ok(r.slice(1).some((x) => x.card.ed))
+	})
+	t('One Piece : par le nom seul', () => {
+		const r = matchOp(parseOpText(''), 'Trafalgar Law', 'en', oi)
+		assert.ok(r.length && r[0].card.n === 'Trafalgar Law')
 	})
 }
 

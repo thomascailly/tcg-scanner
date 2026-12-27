@@ -1,5 +1,5 @@
 // Service worker: the app works offline with the last downloaded data.
-const VERSION = 'v4'
+const VERSION = 'v5'
 const SHELL = [
 	'./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-96.png',
 	'js/app.js', 'js/config.js', 'js/data.js', 'js/store.js', 'js/ads.js', 'js/chart.js', 'js/scan.js', 'js/ocr-match.js',

@@ -12,6 +12,8 @@
 	--down: #ff7a7a;
 	--up: #4fd49a;
 	--tabs: 62px;
+	--headh: 51px;
+	--pk: #f0c23b; --mtg: #d08a4e; --ygo: #9b7fe0; --op: #e2645a;
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
 * { box-sizing: border-box; min-width: 0 }
@@ -43,8 +45,6 @@ p { margin: 8px 0 }
 }
 .brand { display: flex; align-items: center; gap: 8px; text-decoration: none; color: var(--ink); font-size: 17px }
 .brand svg { width: 34px; height: 34px }
-.game-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--s1); font-weight: 600 }
-.game-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8 }
 
 main { max-width: 820px; margin: 0 auto; padding: 12px 16px 28px }
 main:focus { outline: none }
@@ -204,3 +204,82 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 .toast.show { opacity: 1 }
 .settings section { padding: 4px 0 14px; border-bottom: 1px solid var(--line) }
 .settings section:last-child { border-bottom: 0 }
+
+/* Tab bar: basket count on the Scanner tab */
+.tabs a { position: relative }
+.tabs .count { position: absolute; top: 6px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+	background: var(--gold); color: var(--gold-ink); font: 700 11px/18px system-ui, sans-serif; font-style: normal; text-align: center }
+
+/* Browse: games column on the left, content on the right */
+.browse { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; margin: -12px -16px 0 }
+.rail {
+	position: sticky; top: calc(var(--headh) + env(safe-area-inset-top)); align-self: start;
+	height: calc(100dvh - var(--headh) - env(safe-area-inset-top) - var(--tabs) - env(safe-area-inset-bottom));
+	overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 8px 0; background: var(--s1); border-right: 1px solid var(--line);
+}
+.rail a { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 4px; border-left: 3px solid transparent;
+	text-decoration: none; color: var(--muted); font-size: 11px; line-height: 1.2; text-align: center }
+.rail a[aria-current] { color: var(--ink); border-left-color: var(--gold); background: var(--s2) }
+.badge { width: 40px; height: 40px; flex: none; border-radius: 10px; display: grid; place-items: center; font: 800 12px/1 system-ui, sans-serif; color: #15171c; letter-spacing: 0.02em }
+.badge.pk { background: var(--pk) } .badge.mtg { background: var(--mtg) } .badge.ygo { background: var(--ygo) } .badge.op { background: var(--op) }
+.badge.all { background: var(--s2); color: var(--ink); border: 1px solid var(--line) }
+.badge.all svg { width: 20px; height: 20px; fill: currentColor }
+.browse-main { padding: 12px 16px 0 0; min-width: 0 }
+.browse-main h1 { margin-top: 4px }
+
+.gametiles, .sets { list-style: none; margin: 4px 0; padding: 0 }
+.gametiles > li, .sets > li { border-bottom: 1px solid var(--line) }
+.gametile, .setrow { display: flex; align-items: center; gap: 12px; padding: 10px 2px; text-decoration: none; color: var(--ink) }
+.gametile .main, .setrow .main { flex: 1; display: flex; flex-direction: column; min-width: 0 }
+.gametile .sub, .setrow .sub { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.setrow b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.setlogo { width: 72px; height: 40px; flex: none; object-fit: contain; border-radius: 6px }
+.setlogo.icon { filter: invert(1) brightness(0.92); padding: 6px; object-fit: contain }
+.tag { flex: none; font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 10px; background: var(--s2); color: var(--gold) }
+
+/* Pills: horizontally scrolling tabs (themes) and the game choice in the scanner */
+.pills { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0 8px; padding-bottom: 4px; scrollbar-width: none }
+.pills::-webkit-scrollbar { display: none }
+.pills button { flex: none; min-height: 36px; padding: 6px 13px; border-radius: 18px; border: 1px solid var(--line); background: var(--s1); font-size: 14px; font-weight: 600; white-space: nowrap }
+.pills button[aria-selected=true], .pills button[aria-pressed=true] { background: var(--ink); color: var(--bg); border-color: var(--ink) }
+.gamehead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+
+/* Set page */
+.sethead { display: flex; align-items: center; gap: 12px; margin: 6px 0 4px }
+.sethead .setlogo { width: 96px; height: 54px }
+.sethead h1 { margin: 0 0 2px }
+.setctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 }
+.inline-label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted) }
+.inline-label select { min-height: 36px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--s1); color: var(--ink) }
+.cardgrid { list-style: none; margin: 8px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 14px 10px }
+.cardgrid a { display: flex; flex-direction: column; gap: 2px; text-decoration: none; color: var(--ink); font-size: 13px; line-height: 1.3 }
+.cardgrid b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px }
+.cardgrid .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.cardgrid .price { text-align: left; font-size: 13px }
+.cardgrid .price small { display: inline; font-size: 11px }
+.gimg { width: 100%; aspect-ratio: 63 / 88; border-radius: 5px; background: var(--s2); object-fit: cover; display: block }
+
+/* Scanner basket bar, and the basket page */
+.cartbar {
+	position: sticky; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 10px); z-index: 15; margin-top: 16px;
+	display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
+	border: 1px solid var(--line); border-radius: 10px; background: var(--s1); font-weight: 600; font-size: 14px;
+}
+.cartbar[data-under] { visibility: hidden }
+.cartbar .btn { min-height: 38px; padding: 6px 12px; font-size: 14px }
+.cartlist { list-style: none; margin: 8px 0; padding: 0 }
+.cartline { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line) }
+.cartline .thumb { width: 56px }
+.cartline .main { display: flex; flex-direction: column; gap: 3px }
+.cartline .sub { font-size: 13px; color: var(--muted) }
+.cartline .price { text-align: left }
+.cartline select { max-width: 100% }
+
+/* Profile */
+.profilehead { display: flex; align-items: center; gap: 14px; margin: 6px 0 8px }
+.profilehead h1 { margin: 0 0 2px }
+.avatar { width: 56px; height: 56px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--gold); color: var(--gold-ink); font-size: 24px; font-weight: 800 }
+.section-title { margin-top: 32px; padding-top: 14px; border-top: 1px solid var(--line) }
+.settings h3 { font-size: 15px; margin: 20px 0 6px }
+.row.plain:has(.badge) { grid-template-columns: 36px minmax(0, 1fr) auto }
+.row.plain .badge { width: 36px; height: 36px }

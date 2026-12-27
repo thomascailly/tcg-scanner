@@ -350,3 +350,43 @@ export function matchYgo(parsed, nameText, lang, index, sets, limit = 6) {
 	list.sort((a, b) => b.score - a.score || (sets?.[b.card.s]?.d ?? '').localeCompare(sets?.[a.card.s]?.d ?? ''))
 	return list.filter((r) => r.score >= 1).slice(0, limit)
 }
+
+// ---------------------------------------------------------------------------
+// One Piece: card code bottom right, e.g. "OP01-001", "ST38-001", "EB02-010", "PRB01-005", promos "P-075".
+// The French and Japanese prints carry the same code as the English one.
+const OP_CODE = /\b(OP|EB|ST|PRB|SD|LT)\s?([0-9OILSZ]{2})\s?[-–—]\s?([0-9OILSZBGQD]{3})\b/
+const OP_PROMO = /\bP\s?[-–—]\s?([0-9OILSZBGQD]{3})\b/
+export function parseOpText(text) {
+	// 0P01 / 5T38 / PR801: letters of the prefix misread as digits
+	const raw = String(text ?? '').toUpperCase().replace(/[_]/g, '-')
+		.replace(/\b0P(?=\s?[0-9OIL]{2})/g, 'OP').replace(/\b5T(?=\s?[0-9OIL]{2})/g, 'ST').replace(/\bPR8(?=\s?[0-9OIL]{2})/g, 'PRB')
+	const m = raw.match(OP_CODE)
+	if (m) return { key: `${m[1]}${fixDigits(m[2])}-${fixDigits(m[3])}` }
+	const p = raw.match(OP_PROMO)
+	return { key: p ? `P-${fixDigits(p[1])}` : null }
+}
+export function buildOpIndex(catalogs) {
+	const byKey = {}, names = {}
+	for (const [lang, cat] of Object.entries(catalogs)) {
+		const k = new Map()
+		for (const c of cat) {
+			const key = String(c.l).toUpperCase()
+			if (!k.has(key)) k.set(key, [])
+			k.get(key).push(c)
+		}
+		byKey[lang] = k; names[lang] = buildNameIndex(cat)
+	}
+	return { byKey, names }
+}
+export function matchOp(parsed, nameText, lang, index, limit = 6) {
+	const useLang = index.byKey[lang] ? lang : Object.keys(index.byKey)[0]
+	let list = (parsed.key ? index.byKey[useLang].get(parsed.key) ?? [] : [])
+		// The regular print first: alternate arts share its code and can only be told apart by eye
+		.map((card) => ({ card, lang: useLang, score: card.ed ? 3 : 3.2, why: 'code' }))
+	if (nameText && fold(nameText).length >= 3) {
+		if (!list.length) list = nameLookup(nameText, index.names[useLang]).map(([card, s]) => ({ card, lang: useLang, score: 0.5 + s, why: 'name' }))
+		else for (const r of list) r.score += 1.5 * nameScore(r.card.n, nameText)
+	}
+	list.sort((a, b) => b.score - a.score)
+	return list.filter((r) => r.score >= 1).slice(0, limit)
+}

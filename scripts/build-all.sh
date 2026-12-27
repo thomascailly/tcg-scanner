@@ -3,12 +3,13 @@
 #  Pokémon : TCGdex catalog + Rarebox history + Cardmarket price guide (archived daily)
 #  Magic   : Scryfall bulk data + Rarebox history
 #  Yu-Gi-Oh: YGOPRODeck + Rarebox history
+#  One Piece: TCGCSV (TCGplayer catalog and prices) + Rarebox history
 # Then one trend model per game, and the ECB exchange rate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CACHE=.cache
 OUT=build/data
-GAMES="${GAMES:-pokemon mtg yugioh}"
+GAMES="${GAMES:-pokemon mtg yugioh onepiece}"
 mkdir -p "$CACHE" "$OUT"
 UA="classeur-tcg/0.2 (+https://github.com/${GITHUB_REPOSITORY:-thomascailly/tcg-scanner})"
 
@@ -26,8 +27,8 @@ fetch() { # url file [extra curl args]
 
 echo "== Sources"
 sparse_clone https://github.com/novaoc/rarebox-price-history.git "$CACHE/rarebox" \
-	'/data/pokemon/' '/data/pokemon-ja/' '/data/mtg/' '/data/yugioh/' \
-	'/maps/groups.json' '/maps/products/pokemon/' '/maps/products/pokemon-ja/' '/maps/products/yugioh/'
+	'/data/pokemon/' '/data/pokemon-ja/' '/data/mtg/' '/data/yugioh/' '/data/one-piece/' \
+	'/maps/groups.json' '/maps/products/pokemon/' '/maps/products/pokemon-ja/' '/maps/products/yugioh/' '/maps/products/one-piece/'
 fetch https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml "$CACHE/ecb.xml" \
 	|| echo "::warning::ECB rate unavailable, keeping the previous one"
 
@@ -64,6 +65,13 @@ if [[ " $GAMES " == *" yugioh "* ]]; then
 	mkdir -p "$OUT/yugioh"
 	node scripts/build-yugioh.mjs "$CACHE/ygo-en.json" "$CACHE/ygo-fr.json" "$CACHE/ygo-sets.json" "$CACHE/rarebox" "$OUT/yugioh"
 	python3 scripts/build-trends.py "$OUT/yugioh" yugioh
+fi
+
+if [[ " $GAMES " == *" onepiece "* ]]; then
+	echo "== One Piece"
+	mkdir -p "$OUT/onepiece"
+	node scripts/build-onepiece.mjs --fetch "$CACHE/tcgcsv-68" "$CACHE/rarebox" "$OUT/onepiece"
+	python3 scripts/build-trends.py "$OUT/onepiece" onepiece
 fi
 
 # Exchange rate for every game (also written by build-eur for Pokémon)

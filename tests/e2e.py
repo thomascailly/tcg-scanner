@@ -1,4 +1,5 @@
 """End-to-end test in Chrome at phone size, with a fake camera filming a synthetic Pokémon card.
+Covers browsing (games column, themes, set pages), the scanner basket, the database check and the profile.
 
 Usage: python3 tests/e2e.py            (serves ./app, which must contain data/ — see README)
 """
@@ -19,8 +20,8 @@ def check(label, cond, detail=''):
     print(('ok  ' if cond else 'FAIL ') + label + (f' — {detail}' if detail and not cond else ''))
 
 
-def session_count(page):
-    return page.evaluate("document.querySelectorAll('#session [data-undo]').length")
+def cart_count(page):
+    return page.evaluate("JSON.parse(localStorage.getItem('ct.cart') || '[]').length")
 
 
 try:
@@ -41,112 +42,169 @@ try:
         check('language choice on first launch', page.locator('#welcome [data-l]').count() == 2)
         page.screenshot(path=f'{SHOTS}/0-welcome.png')
         page.click('#welcome [data-l="fr"]')
-        page.wait_for_selector('#q', timeout=60000)
-        check('French interface', page.locator('.tabs [data-tab=scan] span').inner_text() == 'Scanner')
 
-        page.fill('#q', 'dracaufeu ex'); page.wait_for_timeout(500)
+        # Browse: games column, "all games" page first
+        page.wait_for_selector('.gametile', timeout=60000)
+        check('French interface, Profile tab', page.locator('.tabs [data-tab=profile] span').inner_text() == 'Profil')
+        check('games column: All + 4 games', page.locator('.rail a').count() == 5, page.locator('.rail').inner_text())
+        check('all games page lists One Piece', 'One Piece' in page.locator('.gametiles').inner_text())
+        check('no card-language chips at the top', page.locator('[data-cl]').count() == 0)
+        page.screenshot(path=f'{SHOTS}/1-all.png')
+
+        page.click('.rail a[href="#/g/pokemon"]')
+        page.wait_for_selector('#pills [data-tab=latest]', timeout=20000)
+        pills = page.locator('#pills button').all_inner_texts()
+        check('game page tabs: latest releases, then themes', pills[0] == 'Dernières sorties' and 'Écarlate et Violet' in pills, pills[:6])
+        check('latest releases: no Japanese set', not any('\u30a0' <= ch <= '\u30ff' for ch in page.locator('#tabbody').inner_text()))
+        page.click('#pills [data-tab=sv]')
+        page.wait_for_timeout(300)
+        check('theme tab lists its sets', '151' in page.locator('#tabbody .setrow b').all_inner_texts())
+        page.fill('#q', 'dracaufeu ex'); page.wait_for_timeout(1500)
         names = page.locator('.row b').all_inner_texts()
-        check('search "dracaufeu ex"', any('Dracaufeu-ex' in n for n in names), names[:5])
-        page.fill('#q', '6/165'); page.wait_for_timeout(500)
+        check('search inside Pokémon', any('Dracaufeu-ex' in n for n in names), names[:5])
+        page.fill('#q', '6/165'); page.wait_for_timeout(800)
         check('search by number 6/165', 'Dracaufeu-ex' in page.locator('.row b').all_inner_texts())
+        page.fill('#q', ''); page.wait_for_timeout(500)
+
+        # Set page: language and order
+        page.goto(URL + '#/set/pokemon/sv03.5')
+        page.wait_for_selector('.cardgrid a', timeout=30000)
+        check('set page: cards in number order', page.locator('.cardgrid b').first.inner_text() == 'Bulbizarre', page.locator('.cardgrid b').first.inner_text())
+        page.click('.setctl [data-l=en]'); page.wait_for_timeout(800)
+        check('set page: English names', page.locator('.cardgrid b').first.inner_text() == 'Bulbasaur', page.locator('.cardgrid b').first.inner_text())
+        page.click('.setctl [data-l=fr]'); page.wait_for_timeout(500)
+        page.select_option('#sort', 'price'); page.click('#dir'); page.wait_for_timeout(800)
+        def eur(x):
+            import re
+            m = re.search(r'([\d\s\u202f\u00a0]+,\d+)', x)
+            return float(m.group(1).replace('\u202f', '').replace('\u00a0', '').replace(' ', '').replace(',', '.')) if m else -1
+        prices = [eur(x) for x in page.locator('.cardgrid .price').all_inner_texts()[:6]]
+        check('set page: price, descending', prices == sorted(prices, reverse=True) and prices[0] > 50, prices)
+        page.screenshot(path=f'{SHOTS}/2-set.png')
+        page.select_option('#sort', 'number'); page.click('#dir')
 
         page.goto(URL + '#/card/pokemon/fr/sv03.5-006')
         page.wait_for_selector('#chart path', timeout=20000)
         check('card page: title', page.locator('h1').inner_text() == 'Dracaufeu-ex')
         check('card page: Cardmarket price in euros', 'Cardmarket' in page.locator('.value').inner_text(), page.locator('.value').inner_text())
-        check('card page: 30-day trend shown', page.locator('.trend .bars').count() == 1)
-        page.screenshot(path=f'{SHOTS}/1-card.png', full_page=True)
+        check('card page: back to its set', '151' in page.locator('.crumb').inner_text())
+
+        # One Piece
+        page.goto(URL + '#/set/onepiece/op01')
+        page.wait_for_selector('.cardgrid a', timeout=30000)
+        check('One Piece set page', 'Roronoa Zoro' in page.locator('.cardgrid').inner_text())
+        page.goto(URL + '#/card/onepiece/en/OP01-025')
+        page.wait_for_selector('#chart path', timeout=20000)
+        check('One Piece card: price and history', 'TCGplayer' in page.locator('.value').inner_text())
 
         # Scanner, check mode: the fake camera films "Dracaufeu-ex  MEW FR 006/165"
         page.goto(URL + '#/scan')
         page.wait_for_function('document.querySelector("#cam video")?.videoWidth > 0', timeout=90000)
+        check('scanner: game choice with One Piece', page.locator('[data-sg]').count() == 4)
         t0 = time.time()
         page.wait_for_selector('#proposal:not([hidden]) #pr-ok', timeout=120000)
         prop = page.locator('#proposal').inner_text()
         check('check mode: card proposed without pressing anything', 'Dracaufeu-ex' in prop and 'FR' in prop, prop[:200])
         print(f'    (recognized after {time.time()-t0:.1f} s)')
-        page.screenshot(path=f'{SHOTS}/2-proposal.png', full_page=True)
+        page.screenshot(path=f'{SHOTS}/3-proposal.png', full_page=True)
         page.click('#pr-ok')
-        page.wait_for_selector('#session [data-undo]', timeout=5000)
-        check('check mode: added after confirming', session_count(page) == 1)
+        page.wait_for_selector('#recent [data-rm]', timeout=5000)
+        check('check mode: card goes to the basket', cart_count(page) == 1 and page.locator('#cart-dot').inner_text() == '1')
         page.wait_for_timeout(5000)
-        check('same card still in frame: not proposed again', page.locator('#proposal').is_hidden() and session_count(page) == 1)
+        check('same card still in frame: not proposed again', page.locator('#proposal').is_hidden() and cart_count(page) == 1)
+        page.click('#recent [data-rm]'); page.wait_for_timeout(400)
+        check('remove from the basket', cart_count(page) == 0)
 
-        # Undo
-        page.click('#session [data-undo]')
-        page.wait_for_timeout(300)
-        check('undo removes it', session_count(page) == 0)
-
-        # Auto mode: added directly, once
+        # Auto mode: straight to the basket, once
         page.click('[data-mode=auto]')
         page.evaluate("window.__app.state.scanner.resume({ unlock: true })")
-        page.wait_for_selector('#session [data-undo]', timeout=120000)
+        page.wait_for_selector('#recent [data-rm]', timeout=120000)
         check('auto mode: added with no confirmation', page.locator('#proposal').is_hidden())
         page.wait_for_timeout(6000)
-        check('auto mode: no duplicate while the card stays', session_count(page) == 1, str(session_count(page)))
-        page.screenshot(path=f'{SHOTS}/3-auto.png', full_page=True)
+        check('auto mode: no duplicate while the card stays', cart_count(page) == 1, str(cart_count(page)))
+        page.wait_for_selector('#cartbar:not([hidden])', timeout=5000)
+        check('basket bar under the camera', 'Panier' in page.locator('#cartbar').inner_text())
+        page.screenshot(path=f'{SHOTS}/4-auto.png', full_page=True)
 
         # Imported photos always ask: old card without set code, Japanese card
         page.click('[data-mode=check]')
-        for f, expect, lang in (('card_old.jpg', 'Charizard', 'EN'), ('card_ja.jpg', 'ピカチュウ', 'JA')):
-            page.click(f'[data-cl="{lang.lower()}"]')
+        for f, expect, lang in (('card_old.jpg', 'Charizard', 'en'), ('card_ja.jpg', 'ピカチュウ', 'ja')):
+            page.select_option('#clang', lang)
             page.set_input_files('#photo', os.path.join(ROOT, f))
             page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
             txt = page.locator('#proposal').inner_text()
             check(f'photo {f}: {expect}', expect in txt, txt[:200])
             page.click('#pr-skip')
             page.wait_for_timeout(500)
-        page.click('[data-cl="fr"]')
+        page.select_option('#clang', 'fr')
 
-        # Ad: 30 scans counted, end of session is a natural break
-        page.evaluate("localStorage.setItem('ct.scansSinceAd', '30')")
-        page.click('#sess-end')
-        page.wait_for_selector('#ad:not([hidden])', timeout=5000)
-        check('ad shown at the end of the session', page.locator('#ad .skip').is_disabled())
-        page.screenshot(path=f'{SHOTS}/4-ad.png')
-        page.wait_for_function('!document.querySelector("#ad .skip").disabled', timeout=8000)
-        page.click('#ad .skip')
-        check('ad skipped after 5 s', page.locator('#ad').is_hidden())
-
-        # Magic
-        page.goto(URL)
-        page.wait_for_selector('#q')
-        page.click('#game-btn'); page.click('[data-g=mtg]')
-        page.wait_for_selector('#q'); page.wait_for_timeout(800)
-        page.fill('#q', 'sheoldred'); page.wait_for_timeout(600)
-        names = page.locator('.row b').all_inner_texts()
-        check('Magic: search Sheoldred (French name)', any('Sheoldred' in n for n in names), names[:3])
-        page.goto(URL + '#/scan')
+        # Magic and Yu-Gi-Oh!: game picked in the scanner
+        page.click('[data-sg=mtg]')
         page.wait_for_function('window.__app.state.scanner?.running && document.querySelector("#cam video")?.videoWidth > 0', timeout=60000)
         page.evaluate("window.__app.state.scanner.pause()")
         page.set_input_files('#photo', os.path.join(ROOT, 'card_mtg.jpg'))
         page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
         txt = page.locator('#proposal').inner_text()
         check('Magic: photo recognized (DMU 107, FR)', 'Sheoldred' in txt and 'FR' in txt, txt[:200])
-        page.screenshot(path=f'{SHOTS}/5-mtg.png', full_page=True)
-        page.click('#pr-skip')
-
-        # Yu-Gi-Oh!
-        page.click('#game-btn'); page.click('[data-g=yugioh]')
+        page.click('#pr-ok'); page.wait_for_timeout(500)
+        check('Magic card in the basket', cart_count(page) == 2, str(cart_count(page)))
+        page.click('[data-sg=yugioh]')
         page.wait_for_function('window.__app.state.scanner?.running && document.querySelector("#cam video")?.videoWidth > 0', timeout=60000)
         page.evaluate("window.__app.state.scanner.pause()")
         page.set_input_files('#photo', os.path.join(ROOT, 'card_ygo.jpg'))
         page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
         txt = page.locator('#proposal').inner_text()
         check('Yu-Gi-Oh!: photo recognized (LOB-FR119)', 'Cupidit' in txt and 'FR' in txt, txt[:200])
-        page.screenshot(path=f'{SHOTS}/6-ygo.png', full_page=True)
         page.click('#pr-skip')
+        page.click('[data-sg=pokemon]'); page.wait_for_timeout(500)
 
-        # English interface
-        page.goto(URL + '#/settings')
-        page.wait_for_selector('[data-ui=en]')
+        # A newer build online: the scanner reloads the database when it opens
+        page.goto(URL + '#/binders'); page.wait_for_selector('.kpis')
+        page.evaluate("import('./js/data.js').then((m) => { m.meta.built = '2000-01-01T00:00:00.000Z' })")
+        page.goto(URL + '#/scan')
+        page.wait_for_function("document.querySelector('#toast').textContent.includes('Base mise à jour')", timeout=20000)
+        check('database update checked when the scanner opens', True)
+
+        # Basket: every line has photo, name, price, game and a binder; then validate
+        page.goto(URL + '#/cart')
+        page.wait_for_selector('.cartline', timeout=20000)
+        lines = page.locator('.cartline')
+        txt = lines.first.inner_text()
+        check('basket line: name, price, game, binder', lines.count() == 2 and '€' in txt and ('Magic' in txt or 'Pokémon' in txt) and lines.first.locator('select').count() == 1, txt[:200])
+        check('basket line: card picture', lines.first.locator('img').count() == 1)
+        page.screenshot(path=f'{SHOTS}/5-cart.png', full_page=True)
+        page.evaluate("localStorage.setItem('ct.scansSinceAd', '30')")
+        check('basket lines get a binder by default', page.locator('#validate:not([disabled])').count() == 1)
+        # "Put everything in" a new binder created from the basket
+        page.select_option('#allb', '__new')
+        page.wait_for_selector('#nb-n', timeout=5000)
+        page.fill('#nb-n', 'Classeur scan')
+        page.click('#nb-ok')
+        page.wait_for_function("[...document.querySelectorAll('[data-b]')].every((s) => s.selectedOptions[0]?.textContent === 'Classeur scan')", timeout=5000)
+        check('basket: new binder for every line', True)
+        page.wait_for_selector('#validate:not([disabled])', timeout=5000)
+        page.click('#validate')
+        page.wait_for_selector('#ad:not([hidden])', timeout=5000)
+        check('ad at the end of the session (basket filed)', page.locator('#ad .skip').is_disabled())
+        page.screenshot(path=f'{SHOTS}/6-ad.png')
+        page.wait_for_function('!document.querySelector("#ad .skip").disabled', timeout=8000)
+        page.click('#ad .skip')
+        check('ad skipped after 5 s', page.locator('#ad').is_hidden())
+        page.wait_for_selector('.kpis', timeout=10000)
+        check('binders hold the 2 cards', '2' in page.locator('.kpis div').nth(1).inner_text() and 'Classeur scan' in page.locator('.rows').inner_text(), page.locator('.kpis').inner_text())
+        check('basket emptied', cart_count(page) == 0 and page.locator('#cart-dot').is_hidden())
+
+        # Profile: account name and total value, then English
+        page.goto(URL + '#/profile')
+        page.wait_for_selector('#pf-name')
+        page.fill('#pf-name', 'Thomas'); page.click('#pf button')
+        page.wait_for_timeout(500)
+        check('profile: account name', page.locator('.profilehead h1').inner_text() == 'Thomas')
+        check('profile: total value of the binders', '€' in page.locator('.kpis div').first.inner_text() and '0,00' not in page.locator('.kpis div').first.inner_text(), page.locator('.kpis').inner_text())
+        page.screenshot(path=f'{SHOTS}/7-profile.png', full_page=True)
         page.click('[data-ui=en]')
         page.wait_for_timeout(300)
-        check('English interface', page.locator('.tabs [data-tab=binders] span').inner_text() == 'Binders')
-        page.screenshot(path=f'{SHOTS}/7-settings-en.png', full_page=True)
-        page.goto(URL + '#/binders'); page.wait_for_selector('.kpis')
-        check('binder holds the scanned card', '1' in page.locator('.kpis div').nth(1).inner_text(), page.locator('.kpis').inner_text())
-        page.screenshot(path=f'{SHOTS}/8-binders.png', full_page=True)
+        check('English interface', page.locator('.tabs [data-tab=binders] span').inner_text() == 'Binders' and page.locator('.tabs [data-tab=profile] span').inner_text() == 'Profile')
         browser.close()
 finally:
     srv.terminate()

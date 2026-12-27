@@ -124,6 +124,45 @@ export const settings = {
 }
 
 /**
+ * Scanner basket: scanned cards wait here until the user puts them in their collections.
+ * Kept in localStorage so a closed tab or a phone call does not lose them.
+ * Item: { uid, game, lang, id, variant, condition, qty, binderId, at }
+ */
+const cartListeners = new Set()
+export const cart = {
+	list() { return settings.get('cart', []) },
+	count() { return this.list().reduce((a, x) => a + (x.qty ?? 1), 0) },
+	onChange(fn) { cartListeners.add(fn); return () => cartListeners.delete(fn) },
+	_save(list) { settings.set('cart', list); cartListeners.forEach((f) => f(list)) },
+	add(item) {
+		const it = { uid: crypto.randomUUID?.() ?? String(Date.now() + Math.random()), condition: 'NM', qty: 1, binderId: null, at: Date.now(), ...item }
+		this._save([it, ...this.list()])
+		return it
+	},
+	update(uid, patch) { this._save(this.list().map((x) => (x.uid === uid ? { ...x, ...patch } : x))) },
+	setAllBinders(binderId) { this._save(this.list().map((x) => ({ ...x, binderId }))) },
+	remove(uid) { this._save(this.list().filter((x) => x.uid !== uid)) },
+	clear() { this._save([]) },
+	/** Puts every card in its collection, then empties the basket. Returns the number of cards added. */
+	async commit() {
+		let n = 0
+		for (const it of this.list()) {
+			if (!it.binderId) continue
+			await store.addItem(it.binderId, { game: it.game, id: it.id, lang: it.lang, variant: it.variant, condition: it.condition, qty: it.qty })
+			n += it.qty
+		}
+		this._save(this.list().filter((x) => !x.binderId))
+		return n
+	},
+}
+
+/** Profile shown on the Profile page. The name is local until accounts arrive (see sync). */
+export const profile = {
+	name() { return settings.get('profileName', '') },
+	setName(n) { settings.set('profileName', String(n ?? '').trim().slice(0, 40)) },
+}
+
+/**
  * Synchronisation avec un compte.
  * Interface attendue d'un adaptateur : { name, signIn(), signOut(), user(), push(binders), pull() -> binders }
  * Tant qu'aucun adaptateur n'est branché, rien ne sort du téléphone.

@@ -1,14 +1,17 @@
 # Classeur TCG — prototype
 
-Scanner, collection et cote des cartes Pokémon en **français, anglais et japonais**, sans abonnement.
+Scanner, collection et cote des cartes **Pokémon** (FR, EN, JA), **Magic** (FR, EN), **Yu-Gi-Oh!** (FR, EN) et **One Piece**, sans abonnement.
 Appli web installable sur téléphone, prévue pour devenir une appli Android (Capacitor) sans réécriture.
 
 ## Ce que fait le prototype
 
 | Fonction | État |
 | --- | --- |
-| Recherche par nom, extension ou numéro (`6/165`) dans 21 400 cartes EN, 20 300 FR, 14 200 JA | ✅ |
-| Scan caméra : lecture du code d'extension, de la langue et du numéro, puis du nom pour départager | ✅ (Tesseract, sur le téléphone) |
+| Recherche : colonne des sagas à gauche, onglets Dernières sorties / thèmes / Tendances, page d'extension triée (numéro, prix, nom ; langue) | ✅ |
+| Recherche par nom, extension ou numéro (`6/165`, `LOB-FR119`, `OP01-001`) | ✅ |
+| Scan caméra en continu, mode Auto ou Avec vérification, un panier à valider à la fin (classeur choisi par ligne) | ✅ (Tesseract, sur le téléphone) |
+| Base vérifiée à chaque ouverture du scanner (rechargée si le job de nuit a publié une version plus récente) | ✅ |
+| Profil : nom du compte, valeur totale des collections, répartition par saga | ✅ (local en attendant les comptes) |
 | Cote : Cardmarket (€) si disponible, sinon TCGplayer converti au taux BCE | ✅ (Cardmarket dès le premier job de nuit) |
 | Historique des prix depuis février 2024 (cartes EN/FR et JA) | ✅ |
 | Probabilité de baisse ou de hausse de plus de 10 % en 30 jours | ✅ (modèle testé sur 2026) |
@@ -34,6 +37,7 @@ GitHub Actions (chaque nuit)                     GitHub Pages (site statique)
 - `scripts/build-history.mjs` : jointure par identifiant produit TCGplayer avec l'archive Rarebox ; 87 % des cartes internationales et 72 % des japonaises ont un historique.
 - `scripts/build-trends.py` : panel hebdomadaire, cible « −10 % / +10 % à 28 jours », gradient boosting ; évalué sur 2026 sans l'avoir vu à l'entraînement, puis réentraîné sur tout l'historique.
 - `scripts/build-eur.mjs` : prix Cardmarket du jour, archive quotidienne, séries en euros, taux BCE.
+- `scripts/build-mtg.mjs`, `scripts/build-yugioh.mjs`, `scripts/build-onepiece.mjs` : Magic (Scryfall), Yu-Gi-Oh! (YGOPRODeck), One Piece (TCGCSV), historiques Rarebox.
 - `app/` : l'appli (modules JS sans étape de build, lisibles et modifiables).
 
 ## Mise en route
