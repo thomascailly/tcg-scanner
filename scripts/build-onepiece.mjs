@@ -52,9 +52,10 @@ async function download() {
 const ext = (p, name) => p.extendedData?.find((e) => e.name === name)?.value ?? ''
 // "Mr.0(Crocodile) (001) (Alternate Art)" → name "Mr.0(Crocodile)", edition "Alternate Art".
 // A bracket is an edition only if it says so: "Mr.1 (Daz.Bonez)" is a name.
-const EDITION = /\b(art|parallel|manga|sp|spr|tr|foil|topper|pre-?release|reprint|gold|silver|signed|signature|wanted|serial|promo|winner|judge|treasure|event|stamp(ed)?|anniversary|textured|jolly|demo|version|edition|alternate|full|super|special|championship|celebration|alt|red|blue|green|purple|black|yellow)\b/i
+const EDITION = /\b(art|parallel|manga|sp|spr|tr|foil|topper|pre-?release|reprint|gold|silver|signed|signature|wanted|serial|promo|winner|judge|treasure|event|stamp(ed)?|anniversary|textured|jolly|demo|version|edition|alternate|full|super|special|championship|celebration|alt|deck|pack|box|tournament|store|flagship|red|blue|green|purple|black|yellow)\b|:/i
 function splitName(name) {
-	let n = String(name ?? '').trim(), ed = ''
+	// Promo listings repeat the code: "Roronoa Zoro - OP01-025 (Ultra Deck: The Three Captains)"
+	let n = String(name ?? '').trim().replace(/\s+-\s+[A-Z]{1,4}\d{0,2}-\d{3}\b/, ''), ed = ''
 	for (;;) {
 		const m = n.match(/\s+\(([^()]*)\)\s*$/)
 		if (!m) break
@@ -85,11 +86,15 @@ async function main() {
 	if (FETCH) await download()
 	mkdirSync(join(OUT, 'history'), { recursive: true })
 	const rb = rareboxIndex()
-	// Main sets first, so their cards get the plain ids (OP18-002) and the release-event printings of
+	// Boosters and decks first, so their cards get the plain ids (OP18-002); promos, collections and the release-event printings of
 	// the same numbers, sold a week earlier, the suffixed ones
-	const isEvent = (g) => /\b(RE|PRE|ANN)$/i.test(g.abbreviation ?? '')
+	const rank = (g) => {
+		const ab = String(g.abbreviation ?? '').toUpperCase()
+		if (/\b(RE|PRE|ANN)$/.test(ab)) return 2            // release-event printings
+		return /^(OP\d|EB\d|PRB|ST-?\d)/.test(ab) ? 0 : 1    // boosters and decks, then promos and collections
+	}
 	const groups = readJson(join(SRC, 'groups.json')).results
-		.sort((a, b) => isEvent(a) - isEvent(b) || (a.publishedOn ?? '').localeCompare(b.publishedOn ?? '') || a.groupId - b.groupId)
+		.sort((a, b) => rank(a) - rank(b) || (a.publishedOn ?? '').localeCompare(b.publishedOn ?? '') || a.groupId - b.groupId)
 	const sets = [], cat = [], usd = {}, used = new Set(), setIds = new Set()
 	let withHist = 0
 	for (const g of groups) {
