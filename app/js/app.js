@@ -245,7 +245,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 			const p = priceOf(g, c.i, v).value
 			if (p >= 20) scored.push([c, tr, p])
 		}
-		if (!scored.length) return `<p class="empty">${t('card.trend.none')}</p>`
+		if (!scored.length) return `<p class="empty">${t(G(g).trendMeta?.disabled ? 'card.trend.weak' : 'card.trend.none')}</p>`
 		const list = (title, arr, fmt) => `<h2>${title}</h2><p class="muted small h2sub">${t('home.risk.sub')}</p>
 			<ul class="rows">${arr.map(([c, tr]) => row(g, c, lang, { extra: `<span class="sub">${fmt(tr)}</span>` })).join('')}</ul>`
 		return list(t('home.risk'), [...scored].sort((a, b) => b[1].down - a[1].down).slice(0, 10), (tr) => t('down30', { p: pct(tr.down) }))
@@ -364,7 +364,7 @@ import { Scanner, readCard, photoToCard, getOcr } from './scan.js'
 					</div>
 					${tr.reasons.length ? `<ul class="reasons">${tr.reasons.map((r) => `<li>${esc(t('reason.' + r))}</li>`).join('')}</ul>` : ''}
 					<details><summary class="small">${t('card.trend.reliability')}</summary><p class="small muted">${t('card.trend.reliabilityText', { top: pct(m?.down?.top_decile_observed_rate), base: pct(m?.down?.base_rate_test) })}</p></details>
-				</section>` : `<p class="muted">${t('card.trend.none')}</p>`}`
+				</section>` : `<p class="muted">${t(G(g).trendMeta?.disabled ? 'card.trend.weak' : 'card.trend.none')}</p>`}`
 		}
 		const renderChart = () => {
 			const h = hist[variant] ?? Object.values(hist)[0] ?? {}

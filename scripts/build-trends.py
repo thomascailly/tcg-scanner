@@ -206,6 +206,17 @@ def main():
         elif x[4] < 0.02: r.append('stable')
         return r
 
+    # Quality gate: a model that predicts falls no better than the average rate would mislead people.
+    # Its probabilities are not published (the app then says the trend is not reliable yet for this game).
+    down = out['metrics']['down']
+    if down['brier_skill_vs_base_rate'] < 0 or down['auc_test'] < 0.62:
+        out['t'] = {}
+        out['disabled'] = 'quality'
+        json.dump(out, open(os.path.join(DATA, 'trends.json'), 'w'), separators=(',', ':'))
+        print(f"\nModèle pas assez fiable pour {GAME} (AUC {down['auc_test']:.3f}, Brier skill {down['brier_skill_vs_base_rate']:+.3f}) : "
+              'tendances non publiées.')
+        return
+
     trends = {}
     for i, ((cid, vt), x) in enumerate(now_rows):
         trends.setdefault(cid, {})[vt] = [round(float(probs_now['down'][i]), 3), round(float(probs_now['up'][i]), 3),
