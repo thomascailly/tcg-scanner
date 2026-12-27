@@ -58,7 +58,7 @@ import { nameScore } from './ocr-match.js'
 		if (!(el instanceof HTMLImageElement) || !el.dataset.ph) return
 		const rest = (el.dataset.fb ?? '').split('|').filter(Boolean)
 		if (rest.length) { el.dataset.fb = rest.slice(1).join('|'); el.src = rest[0] }
-		else if (el.src !== el.dataset.ph) { el.src = el.dataset.ph; el.dataset.ph = '' }
+		else if (el.src !== el.dataset.ph) { el.classList.remove('icon'); el.src = el.dataset.ph; el.dataset.ph = '' }
 	}, true)
 
 	/** Set logo (Pokémon logo, Magic set symbol), or its code drawn as text. */

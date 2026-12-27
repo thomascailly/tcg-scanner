@@ -89,6 +89,7 @@ main:focus { outline: none }
 .btn.block { width: 100% }
 .btn.small { min-height: 36px; padding: 6px 12px; font-size: 14px }
 .btn:disabled { opacity: 0.45; cursor: default }
+.btn.primary:disabled { opacity: 1; background: var(--s2); border-color: var(--line); color: var(--muted) }
 .seg { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px }
 .seg.wrap { display: flex; margin: 12px 0 }
 .seg-label { font-size: 13px; color: var(--muted); margin-right: 4px }
