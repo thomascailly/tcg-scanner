@@ -91,6 +91,22 @@ writeFileSync(stylesPath, styles)
 const bgPath = join(MAIN, 'res', 'values', 'ic_launcher_background.xml')
 writeFileSync(bgPath, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#16181F</color>\n</resources>\n')
 
+//    Native card reading: ML Kit text recognition (on the phone, no network) and the app's own
+//    Capacitor plugin (resources/android/java), registered in MainActivity
+{
+	const appId = JSON.parse(readFileSync(join(ROOT, 'capacitor.config.json'), 'utf8')).appId
+	const javaDir = join(MAIN, 'java', ...appId.split('.'))
+	mkdirSync(javaDir, { recursive: true })
+	for (const f of readdirSync(join(ROOT, 'resources', 'android', 'java'))) copyFileSync(join(ROOT, 'resources', 'android', 'java', f), join(javaDir, f))
+	const gp = join(ROOT, 'android', 'app', 'build.gradle')
+	let gradle = readFileSync(gp, 'utf8')
+	if (!gradle.includes('com.google.mlkit:text-recognition')) {
+		gradle = gradle.replace(/dependencies \{/, "dependencies {\n    implementation 'com.google.mlkit:text-recognition:16.0.1'")
+		writeFileSync(gp, gradle)
+		console.log('Lecture native (ML Kit) ajoutée')
+	}
+}
+
 // 4. Version
 const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 const [maj, min, pat] = version.split('.').map((x) => parseInt(x, 10) || 0)

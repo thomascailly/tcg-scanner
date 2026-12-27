@@ -10,7 +10,7 @@ import {
 import { store, settings, cart, profile } from './store.js'
 import { ads } from './ads.js'
 import { drawChart } from './chart.js'
-import { Scanner, readAny, photoToCard, getOcr } from './scan.js'
+import { Scanner, readAny, photoToCard, getOcr, usesNativeReader } from './scan.js'
 import { nameScore } from './ocr-match.js'
 
 {
@@ -629,7 +629,7 @@ import { nameScore } from './ocr-match.js'
 			onTiming: ({ ms, reads, game, found }) => {
 				const d = $('#diag'); if (!d || !settings.get('scanDiag', false)) return
 				d.hidden = false
-				d.textContent = t('scan.diag', { ms: (ms / 1000).toLocaleString(ui() === 'en' ? 'en-GB' : 'fr-FR', { maximumFractionDigits: 2 }) + ' s', n: reads, game: found && game ? GAMES[game].name : t('scan.diag.none') })
+				d.textContent = t('scan.diag', { ms: (ms / 1000).toLocaleString(ui() === 'en' ? 'en-GB' : 'fr-FR', { maximumFractionDigits: 2 }) + ' s', n: reads, game: found && game ? GAMES[game].name : t('scan.diag.none'), engine: usesNativeReader() ? t('scan.engine.native') : 'Tesseract' })
 			},
 		})
 		state.scanner = scanner

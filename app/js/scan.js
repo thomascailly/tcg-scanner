@@ -10,7 +10,7 @@ import { guessGame, parseHp } from './ocr-match.js'
 
 const CODE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&-• '
 let worker = null, workerPromise = null
-export const ocrStats = { reads: 0 }
+export const ocrStats = { reads: 0, nativeMs: null }
 
 function loadScript(src) {
 	return new Promise((resolve, reject) => {
@@ -20,7 +20,54 @@ function loadScript(src) {
 		document.head.appendChild(s)
 	})
 }
+// ---------- native reading (Android app) ----------
+// In the APK, ML Kit reads the whole card in one go on the phone (TextReaderPlugin.java); the lines
+// come back with their position and are sorted into the card's zones here. Tesseract (WebAssembly)
+// stays for the website, and as a fallback if the native reader fails.
+let nativeBroken = false
+const nativeReader = () => {
+	const cap = window.Capacitor
+	if (nativeBroken || !cap?.isNativePlatform?.() || !cap.isPluginAvailable?.('TextReader')) return null
+	return cap.Plugins?.TextReader ?? null
+}
+export const usesNativeReader = () => !!nativeReader()
+
+/** All the text lines of a card picture, positions as fractions of the picture. */
+async function nativeLines(card) {
+	const image = card.toDataURL('image/jpeg', 0.88).split(',')[1]
+	ocrStats.reads++
+	const r = await nativeReader().read({ image })
+	ocrStats.nativeMs = r.ms
+	return (r.lines ?? []).map((l) => ({ text: l.text, x0: l.x0 / r.width, y0: l.y0 / r.height, x1: l.x1 / r.width, y1: l.y1 / r.height }))
+}
+/** Text of the lines inside a zone [top, bottom, left, right], top to bottom, left to right. */
+export function zoneText(lines, [y0, y1, x0, x1]) {
+	const inside = lines.filter((l) => {
+		const cy = (l.y0 + l.y1) / 2, cx = (l.x0 + l.x1) / 2
+		return cy >= y0 && cy <= y1 && (cx >= x0 && cx <= x1 || (l.x0 < x1 && l.x1 > x0 && Math.min(l.x1, x1) - Math.max(l.x0, x0) > (l.x1 - l.x0) * 0.6))
+	}).sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)
+	const rows = []
+	for (const l of inside) {
+		const row = rows.find((r) => Math.abs((r.y0 + r.y1) / 2 - (l.y0 + l.y1) / 2) < (l.y1 - l.y0) * 0.6)
+		if (row) { row.items.push(l); row.y0 = Math.min(row.y0, l.y0); row.y1 = Math.max(row.y1, l.y1) } else rows.push({ y0: l.y0, y1: l.y1, items: [l] })
+	}
+	return rows.map((r) => r.items.sort((a, b) => a.x0 - b.x0).map((l) => l.text).join(' ')).join('\n')
+}
+const span = (a, b) => [Math.min(a[0], b?.[0] ?? a[0]), Math.max(a[1], b?.[1] ?? a[1]), Math.min(a[2], b?.[2] ?? a[2]), Math.max(a[3], b?.[3] ?? a[3])]
+
+/** Same as readCard, from the lines already read: every zone is free, so the name and HP always count. */
+function readCardFromLines(lines, game, lang, index) {
+	const g = GAMES[game]
+	const texts = { code: zoneText(lines, span(g.ocr.code[0], g.ocr.code[1])), name: zoneText(lines, g.ocr.name) }
+	if (g.ocr.extra) texts.extra = zoneText(lines, g.ocr.extra)
+	const parsed = g.parse(texts)
+	if (g.ocr.hp) { texts.hp = zoneText(lines, g.ocr.hp); parsed.hp = parseHp(texts.hp) ?? parseHp(texts.name) }
+	const results = g.match(parsed, texts.name, lang, index)
+	return { texts, parsed, results, strong: isStrong(results) }
+}
+
 export async function getOcr() {
+	if (nativeReader()) return null       // the native reader needs nothing loaded
 	if (worker) return worker
 	workerPromise ??= (async () => {
 		await loadScript('vendor/tesseract/tesseract.min.js')
@@ -188,21 +235,47 @@ export async function readCard(card, game, lang, index) {
 
 // ---------- which game is it? (guessGame in ocr-match.js) ----------
 export const BOTTOM = [0.86, 0.995, 0, 1]
-async function readGame(card, game, ctx) {
-	let index = await ctx.getIndex(game)
-	const r = { ...(await readCard(card, game, ctx.lang(game), index)), game }
-	// A Japanese Pokémon set code: its catalog is loaded only when such a card shows up
-	if (game === 'pokemon' && !r.results.length && !index.cards.ja && (r.parsed.codes ?? []).some((c) => (index.byCode.get(c) ?? []).some((i) => index.sets[i].rg === 'ja'))) {
-		ctx.onStatus?.('catalog', game)
-		index = await ctx.getIndex(game, { ja: true })
-		r.results = GAMES.pokemon.match(r.parsed, r.texts.name ?? '', 'ja', index)
+async function readGame(card, game, ctx, lines = null) {
+	const index = await ctx.getIndex(game)
+	const r = { ...(lines ? readCardFromLines(lines, game, ctx.lang(game), index) : await readCard(card, game, ctx.lang(game), index)), game }
+	return withJapanese(r, index, ctx)
+}
+/** A Japanese Pokémon set code: its catalog is loaded only when such a card shows up. */
+async function withJapanese(r, index, ctx) {
+	if (r.game === 'pokemon' && !r.results.length && !index.cards.ja && (r.parsed.codes ?? []).some((c) => (index.byCode.get(c) ?? []).some((i) => index.sets[i].rg === 'ja'))) {
+		ctx.onStatus?.('catalog', r.game)
+		const ja = await ctx.getIndex(r.game, { ja: true })
+		r.results = GAMES.pokemon.match(r.parsed, r.texts.name ?? '', 'ja', ja)
 		r.strong = isStrong(r.results)
 	}
 	return r
 }
+
+/** Native reading: one ML Kit pass over the whole card, then every game is tried on the same lines. */
+async function readAnyNative(card, ctx) {
+	let lines
+	try { lines = await nativeLines(card) }
+	catch (e) { console.warn('native reader', e); nativeBroken = true; return readAny(card, ctx) }
+	if (ctx.only) return readGame(card, ctx.only, ctx, lines)
+	let first = null
+	if (ctx.sticky) {
+		first = await readGame(card, ctx.sticky, ctx, lines)
+		if (first.results[0]?.score >= 3) return first
+	}
+	const texts = { bottom: zoneText(lines, BOTTOM), mid: zoneText(lines, GAMES.yugioh.ocr.code[1]) }
+	const guesses = guessGame(texts, ctx.codeSets, ctx.sticky).filter((x) => x.game !== ctx.sticky && x.score >= 1.5)
+	for (const { game } of guesses.slice(0, 2)) {
+		ctx.onStatus?.('catalog', game)
+		const r = await readGame(card, game, ctx, lines)
+		ctx.onStatus?.('reading')
+		if (r.results.length && (!first?.results.length || r.results[0].score > first.results[0].score)) return r
+	}
+	return first ?? { texts: { code: texts.bottom }, parsed: {}, results: [], strong: false, game: null }
+}
 const isStrong = (results) => !!results[0] && results[0].score >= 3 && !(results[1] && results[1].score >= results[0].score - 0.3)
 
 export async function readAny(card, ctx) {
+	if (nativeReader()) return readAnyNative(card, ctx)
 	if (ctx.only) return readGame(card, ctx.only, ctx)     // game picked by the user: no guessing
 	let first = null
 	if (ctx.sticky) {
@@ -319,7 +392,10 @@ export class Scanner {
 		try { card = cropToGuide(this.video, this.container, this.guide) } catch { return this.schedule() }
 		if (!card.width || !card.height) return this.schedule()
 		const th = thumb(card)
-		const moving = diff(th, this.prev) > 9
+		// The native reader is fast: every capture is read straight away, moving or not (a blurred
+		// capture just reads nothing). With Tesseract, a moving card is not worth a read.
+		const fast = usesNativeReader()
+		const moving = !fast && diff(th, this.prev) > 9
 		this.prev = th
 		if (this.lock) {
 			// Wait for the next card: the picture must clearly change for two frames in a row
@@ -329,7 +405,7 @@ export class Scanner {
 		}
 		if (moving) { this.onStatus('hold'); return this.schedule() }
 		const sharp = sharpness(card, BOTTOM)
-		if (sharp < 6) { this.onStatus('blur'); return this.schedule(450) }
+		if (sharp < 6) { this.onStatus('blur'); return this.schedule(200) }
 		this.busy = true
 		this.onStatus('reading')
 		try {
@@ -353,7 +429,7 @@ export class Scanner {
 			console.warn(e)
 		} finally {
 			this.busy = false
-			this.schedule()
+			this.schedule(fast ? 60 : 300)
 		}
 	}
 }

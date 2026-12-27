@@ -141,9 +141,36 @@ def main():
 	ok = isinstance(result, dict) and result.get('w', 0) > 0
 	print('RESULT', 'camera OK' if ok else 'camera FAILED', json.dumps(result), 'permission:', tapped)
 
+	native_ok = check_native_reading(cdp)
+
 	# Google backup of the collection (no account): back up, wipe the app's data, restore, check
 	backup_ok = check_backup(cdp)
-	sys.exit(0 if ok and backup_ok is not False else 1)
+	print('SUMMARY camera', ok, 'native reading', native_ok, 'backup', backup_ok)
+	sys.exit(0 if ok and native_ok and backup_ok is not False else 1)
+
+
+def check_native_reading(cdp):
+	"""Reads the test card pictures with the app's own pipeline: ML Kit on the phone, then the matching."""
+	import os
+	here = os.path.dirname(os.path.abspath(__file__))
+	print(cdp.js("window.__app.state.scanner?.pause(); 'paused'"))
+	all_ok = True
+	for f, expect in (('card_fr.jpg', 'Dracaufeu-ex'), ('card_mtg.jpg', 'Sheoldred'), ('card_ygo.jpg', 'Cupidit'), ('card_fr.jpg', 'Dracaufeu-ex')):
+		b64 = base64.b64encode(open(os.path.join(here, f), 'rb').read()).decode()
+		res = cdp.js("""(async () => {
+			const s = await import('./js/scan.js')
+			const blob = await (await fetch('data:image/jpeg;base64,%s')).blob()
+			const card = await s.photoToCard(blob)
+			const ctx = window.__app.state.scanner.getContext()
+			const t0 = performance.now()
+			const r = await s.readAny(card, ctx)
+			return { native: s.usesNativeReader(), tesseractLoaded: !!window.Tesseract, ms: Math.round(performance.now() - t0), mlkitMs: s.ocrStats.nativeMs,
+				game: r.game, top: r.results[0]?.card?.n, strong: r.strong, code: r.texts?.code, name: r.texts?.name }
+		})()""" % b64)
+		good = isinstance(res, dict) and res.get('native') and expect in (res.get('top') or '')
+		all_ok = all_ok and bool(good)
+		print(f'NATIVE {f}:', 'OK' if good else 'FAILED', json.dumps(res, ensure_ascii=False)[:400], flush=True)
+	return all_ok
 
 
 def check_backup(cdp):
