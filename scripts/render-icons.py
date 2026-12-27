@@ -14,6 +14,15 @@ logo = (ROOT / 'app/icons/logo.svg').read_text()
 inner = re.sub(r'^\s*<svg[^>]*>|</svg>\s*$', '', logo.strip())
 
 
+def render_splash(path, w, h):
+	"""Launch screen: the logo in the middle of the dark background."""
+	size = min(w, h) * 0.34
+	k = size / 64
+	svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="{BG}"/><g transform="translate({(w - size) / 2} {(h - size) / 2}) scale({k})">{inner}</g></svg>'
+	path.parent.mkdir(parents=True, exist_ok=True)
+	cairosvg.svg2png(bytestring=svg.encode(), write_to=str(path), output_width=w, output_height=h)
+
+
 def render(path, size, shape, scale):
 	"""shape: 'square' (rounded), 'circle', 'full' (maskable, edge to edge) or None (transparent).
 	scale: share of the canvas taken by the 64-unit logo."""
@@ -41,4 +50,9 @@ for name, px in {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 
 	render(d / 'ic_launcher.png', px, 'square', 0.86)
 	render(d / 'ic_launcher_round.png', px, 'circle', 0.76)
 	render(d / 'ic_launcher_foreground.png', round(px * 108 / 48), None, 0.58)   # adaptive icon: 108dp canvas, 66dp safe zone
-print('icons written')
+SPLASH = {'drawable': (480, 320), 'drawable-port-mdpi': (320, 480), 'drawable-port-hdpi': (480, 800), 'drawable-port-xhdpi': (720, 1280),
+	'drawable-port-xxhdpi': (960, 1600), 'drawable-port-xxxhdpi': (1280, 1920), 'drawable-land-mdpi': (480, 320), 'drawable-land-hdpi': (800, 480),
+	'drawable-land-xhdpi': (1280, 720), 'drawable-land-xxhdpi': (1600, 960), 'drawable-land-xxxhdpi': (1920, 1280)}
+for folder, (w, h) in SPLASH.items():
+	render_splash(res / folder / 'splash.png', w, h)
+print('icons and launch screens written')

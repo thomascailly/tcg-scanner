@@ -62,6 +62,19 @@ const copyTree = (from, to) => {
 	}
 }
 copyTree(join(ROOT, 'resources', 'android', 'res'), join(MAIN, 'res'))
+//    Launch screen on Android 12+: the same dark background behind the icon
+const stylesPath = join(MAIN, 'res', 'values', 'styles.xml')
+let styles = readFileSync(stylesPath, 'utf8')
+if (!styles.includes('windowSplashScreenBackground')) {
+	styles = styles.replace('<item name="android:background">@drawable/splash</item>',
+		'<item name="android:background">@drawable/splash</item>\n        <item name="windowSplashScreenBackground">#16181F</item>')
+}
+//    Behind the status bar and the gesture bar: the app's dark background (light icons: capacitor.config.json)
+if (!styles.includes('android:windowBackground')) {
+	styles = styles.replace('<item name="android:background">@null</item>',
+		'<item name="android:background">@null</item>\n        <item name="android:windowBackground">#16181F</item>')
+}
+writeFileSync(stylesPath, styles)
 const bgPath = join(MAIN, 'res', 'values', 'ic_launcher_background.xml')
 writeFileSync(bgPath, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#16181F</color>\n</resources>\n')
 

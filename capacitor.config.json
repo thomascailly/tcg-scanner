@@ -4,5 +4,10 @@
 	"webDir": "app",
 	"android": {
 		"allowMixedContent": false
+	},
+	"plugins": {
+		"SystemBars": {
+			"style": "DARK"
+		}
 	}
 }
