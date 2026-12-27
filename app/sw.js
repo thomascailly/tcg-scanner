@@ -1,5 +1,5 @@
 // Service worker: the app works offline with the last downloaded data.
-const VERSION = 'v5'
+const VERSION = 'v6'
 const SHELL = [
 	'./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-96.png',
 	'js/app.js', 'js/config.js', 'js/data.js', 'js/store.js', 'js/ads.js', 'js/chart.js', 'js/scan.js', 'js/ocr-match.js',
@@ -30,5 +30,11 @@ self.addEventListener('fetch', (e) => {
 		})))
 		return
 	}
-	if (url.origin === location.origin) e.respondWith(caches.match(e.request).then((hit) => hit || fetch(e.request)))
+	// The app itself: network first, so a new version shows up at the next launch; cache when offline
+	if (url.origin === location.origin) {
+		e.respondWith(fetch(e.request).then((res) => {
+			if (res.ok) { const copy = res.clone(); caches.open('shell-' + VERSION).then((c) => c.put(e.request, copy)) }
+			return res
+		}).catch(() => caches.match(e.request, { ignoreSearch: true })))
+	}
 })
