@@ -44,7 +44,7 @@ GitHub Actions (chaque nuit)                     GitHub Pages (site statique)
 
 1. Créer un dépôt GitHub public (ex. `tcg-scanner`) et y pousser ce dossier.
 2. **Settings → Pages → Source : GitHub Actions.**
-3. **Actions → « Données de prix et mise en ligne » → Run workflow.** Le site est en ligne à `https://<utilisateur>.github.io/tcg-scanner/` en 10 minutes environ, puis mis à jour chaque nuit.
+3. **Actions → « Price data and deploy » → Run workflow.** Le site est en ligne à `https://<utilisateur>.github.io/tcg-scanner/` en 10 minutes environ, puis mis à jour chaque nuit.
 4. Ouvrir l'adresse sur le téléphone (Chrome), autoriser la caméra, puis « Ajouter à l'écran d'accueil ».
 
 Si l'adresse change, mettre à jour `remoteData` / `dataBase` dans `app/js/config.js` (utilisé par l'APK).
@@ -58,11 +58,27 @@ npm run dev         # http://localhost:8080
 npm test            # tests de reconnaissance + test de bout en bout (Chrome)
 ```
 
-## Passer en appli Android
+## Appli Android (APK)
 
-- **APK de test sans Android Studio :** Actions → « APK Android de test » → Run workflow, puis télécharger `classeur-tcg-debug` en bas de la page du run.
-- **Play Store :** même projet (`npx cap add android`), puis dans Android Studio : signature, AdMob (`@capacitor-community/admob` + consentement UMP), achat Google Play du produit non consommable `remove_ads`, connexion Google (Firebase) et suppression de compte dans l'appli (obligatoire sur Play dès qu'on crée des comptes). Les points de branchement sont marqués `TODO` dans `app/js/ads.js` et `app/js/sync-firebase.js`.
-- Dans l'APK, les données ne sont pas embarquées : elles sont téléchargées depuis GitHub Pages et mises en cache.
+À installer une fois sur le PC : Git, Node.js 24 LTS (Capacitor 9 refuse Node 22), Android Studio (il fournit le JDK et le SDK Android).
+
+```bash
+git clone https://github.com/thomascailly/tcg-scanner
+cd tcg-scanner
+npm ci
+npm run android     # prépare le projet android/ puis ouvre Android Studio
+```
+
+Dans Android Studio : brancher le téléphone (Options pour les développeurs → Débogage USB), le choisir en haut, puis ▶ Run. L'APK seul : Build → Build App Bundle(s) / APK(s) → Build APK(s).
+
+`scripts/prepare-android.mjs` (lancé par `npm run android`, et par le workflow « Android test APK ») crée `android/` s'il manque, y copie `app/`, ajoute la permission caméra, l'icône booster (`resources/android/res`) et reprend la version de `package.json` (`versionCode` = majeur×10000 + mineur×100 + correctif). Le dossier `android/` est généré : il n'est pas dans Git, on peut le supprimer et relancer le script.
+
+**Les prix** ne sont pas dans l'APK : il les télécharge sur GitHub Pages, que le job de nuit met à jour, et le scanner vérifie s'il y a une nouvelle version de la base à chaque ouverture. Pas besoin de refaire un APK pour les prix.
+
+**Modifier l'appli :** changer les fichiers de `app/` (JS et CSS, sans étape de build), tester avec `npm run dev`, puis `npm run android:prepare` et ▶ Run dans Android Studio. Un `git push` met aussi le site à jour.
+
+- **APK de test sans Android Studio :** Actions → « Android test APK » → Run workflow, puis télécharger `classeur-tcg-debug` en bas de la page du run.
+- **Play Store :** monter `version` dans `package.json` à chaque envoi, puis Build → Generate Signed App Bundle / APK → Android App Bundle (.aab). Garder la clé de signature (`.jks`) et son mot de passe hors du dépôt : sans elle, plus de mise à jour possible. Restent à brancher : AdMob (`@capacitor-community/admob` + consentement UMP), achat Google Play du produit non consommable `remove_ads`, connexion Google (Firebase) et suppression de compte dans l'appli (obligatoire sur Play dès qu'on crée des comptes). Les points de branchement sont marqués `TODO` dans `app/js/ads.js` et `app/js/sync-firebase.js`.
 
 ## Sources et limites
 
