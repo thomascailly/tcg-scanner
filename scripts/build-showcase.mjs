@@ -36,7 +36,7 @@ const BADGE = {
 	pokemon: { names: [/^Pikachu$/, /^Pikachu ex$/], crop: ['190%', '50%', '23%'], set: (s) => s.rg !== 'ja' },
 	mtg: { names: [/^Black Lotus$/], crop: ['cover', '50%', '50%'] },
 	yugioh: { names: [/^Dark Magician$/], crop: ['200%', '50%', '42%'] },
-	onepiece: { names: [/^Monkey\.D\.Luffy$/], crop: ['230%', '50%', '16%'] },
+	onepiece: { names: [/^Monkey\.D\.Luffy$/], crop: ['125%', '50%', '22%'] },
 }
 const out = { built: meta.built ?? null, games: {} }
 for (const g of Object.keys(GAMES)) {
