@@ -50,14 +50,18 @@ async function download() {
 }
 
 const ext = (p, name) => p.extendedData?.find((e) => e.name === name)?.value ?? ''
-// "Mr.0(Crocodile) (001) (Alternate Art)" → name "Mr.0(Crocodile)", edition "Alternate Art"
+// "Mr.0(Crocodile) (001) (Alternate Art)" → name "Mr.0(Crocodile)", edition "Alternate Art".
+// A bracket is an edition only if it says so: "Mr.1 (Daz.Bonez)" is a name.
+const EDITION = /\b(art|parallel|manga|sp|spr|tr|foil|topper|pre-?release|reprint|gold|silver|signed|signature|wanted|serial|promo|winner|judge|treasure|event|stamp(ed)?|anniversary|textured|jolly|demo|version|edition|alternate|full|super|special|championship|celebration|alt|red|blue|green|purple|black|yellow)\b/i
 function splitName(name) {
 	let n = String(name ?? '').trim(), ed = ''
 	for (;;) {
 		const m = n.match(/\s+\(([^()]*)\)\s*$/)
 		if (!m) break
-		if (/[a-z]/i.test(m[1]) && !ed) ed = m[1].trim()
-		else if (/[a-z]/i.test(m[1])) ed = m[1].trim() + ' ' + ed
+		const inner = m[1].trim()
+		if (/^\d+$/.test(inner)) { n = n.slice(0, m.index).trim(); continue }   // "(001)": the number
+		if (!EDITION.test(inner)) break
+		ed = ed ? inner + ' ' + ed : inner
 		n = n.slice(0, m.index).trim()
 	}
 	return { n, ed }
@@ -81,8 +85,11 @@ async function main() {
 	if (FETCH) await download()
 	mkdirSync(join(OUT, 'history'), { recursive: true })
 	const rb = rareboxIndex()
+	// Main sets first, so their cards get the plain ids (OP18-002) and the release-event printings of
+	// the same numbers, sold a week earlier, the suffixed ones
+	const isEvent = (g) => /\b(RE|PRE|ANN)$/i.test(g.abbreviation ?? '')
 	const groups = readJson(join(SRC, 'groups.json')).results
-		.sort((a, b) => (a.publishedOn ?? '').localeCompare(b.publishedOn ?? '') || a.groupId - b.groupId)
+		.sort((a, b) => isEvent(a) - isEvent(b) || (a.publishedOn ?? '').localeCompare(b.publishedOn ?? '') || a.groupId - b.groupId)
 	const sets = [], cat = [], usd = {}, used = new Set(), setIds = new Set()
 	let withHist = 0
 	for (const g of groups) {

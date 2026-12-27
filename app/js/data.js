@@ -228,12 +228,15 @@ export function setsByDate(g, sets = G[g]?.sets ?? []) {
 /** Themes of a game, the one with the newest set first: [{ key, label, sets: [{s, i}] }] */
 export function themesOf(g, ui, sets = G[g]?.sets ?? []) {
 	const map = new Map()
+	const assigned = GAMES[g].themeMap?.(sets, ui)
 	for (const x of setsByDate(g, sets)) {
-		const key = GAMES[g].theme(x.s)
-		if (!map.has(key)) map.set(key, { key, label: GAMES[g].themeLabel(key, x.s, ui), sets: [] })
-		map.get(key).sets.push(x)
+		const th = assigned ? assigned[x.i] : { key: GAMES[g].theme(x.s), label: null }
+		if (!map.has(th.key)) map.set(th.key, { key: th.key, label: th.label ?? GAMES[g].themeLabel(th.key, x.s, ui), sets: [] })
+		map.get(th.key).sets.push(x)
 	}
-	return [...map.values()]
+	const tail = GAMES[g].themeTail ?? []
+	const list = [...map.values()]
+	return [...list.filter((th) => !tail.includes(th.key)), ...tail.map((k) => map.get(k)).filter(Boolean)]
 }
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 /** Cards of one set, sorted by number, price or name. */

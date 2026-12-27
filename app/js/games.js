@@ -16,6 +16,12 @@ const byName = (rules, fallback) => (set) => {
 	for (const [key, re] of rules) if (re.test(name) || re.test(set.id)) return key
 	return typeof fallback === 'function' ? fallback(set) : fallback
 }
+const MTG_FRANCHISES = [
+	['spiderman', /spider-?man/i], ['marvel', /marvel/i], ['finalfantasy', /final fantasy/i],
+	['lotr', /lord of the rings|middle-earth/i], ['warhammer', /warhammer/i], ['doctorwho', /doctor who/i],
+	['fallout', /fallout/i], ['assassin', /assassin/i], ['avatar', /avatar/i], ['jurassic', /jurassic/i],
+	['tmnt', /ninja turtles/i], ['startrek', /star trek/i], ['sld', /secret lair|^sl[a-z0-9]?$/i],
+]
 const MTG_TYPES = {
 	expansion: 'expansion', core: 'core', masters: 'masters', commander: 'commander', draft_innovation: 'draft',
 	funny: 'funny', promo: 'promo', alchemy: 'other', token: 'other', memorabilia: 'other',
@@ -57,13 +63,32 @@ export const GAMES = {
 		logoIsIcon: true,
 		setLangs: () => ['fr', 'en'],
 		// Universes Beyond first (Marvel, Spider-Man…: what players look for), then the kind of product
-		theme: byName([
-			['spiderman', /spider-?man/i], ['marvel', /marvel/i], ['finalfantasy', /final fantasy/i],
-			['lotr', /lord of the rings|middle-earth/i], ['warhammer', /warhammer/i], ['doctorwho', /doctor who/i],
-			['fallout', /fallout/i], ['assassin', /assassin/i], ['avatar', /avatar/i], ['jurassic', /jurassic/i],
-			['tmnt', /ninja turtles/i], ['startrek', /star trek/i], ['sld', /secret lair|^sl[a-z0-9]?$/i],
-		], (set) => MTG_TYPES[set.st] ?? 'other'),
+		theme: byName(MTG_FRANCHISES, (set) => MTG_TYPES[set.st] ?? 'other'),
 		themeLabel: (key, set, ui) => THEME_LABELS.mtg[key]?.[ui === 'en' ? 1 : 0] ?? key,
+		// Kinds of product come after the releases and franchises, in this order
+		themeTail: ['expansion', 'core', 'commander', 'masters', 'draft', 'sld', 'promo', 'funny', 'other'],
+		/**
+		 * Each recent release is a theme of its own (Reality Fracture: the set, its Commander decks, its
+		 * promos), so are the Universes Beyond franchises; older sets go by kind (Extensions, Commander…).
+		 */
+		themeMap(sets, ui) {
+			const cutoff = new Date(Date.now() - 3 * 365 * 86400000).toISOString().slice(0, 10)
+			const franchise = byName(MTG_FRANCHISES, null)
+			const heads = sets.filter((s) => (s.st === 'expansion' || s.st === 'core') && (s.d ?? '') >= cutoff && !franchise(s))
+			const headIds = new Set(heads.map((h) => h.id))
+			const byId = new Map(sets.map((s) => [s.id, s]))
+			const name = (s) => s.n?.en ?? s.id
+			return sets.map((s) => {
+				const f = franchise(s) ?? (s.pa && byId.has(s.pa) ? franchise(byId.get(s.pa)) : null)
+				if (f) return { key: f, label: THEME_LABELS.mtg[f][ui === 'en' ? 1 : 0] }
+				let head = null
+				for (let p = s, i = 0; p && i < 4; p = p.pa ? byId.get(p.pa) : null, i++) if (headIds.has(p.id)) { head = p; break }
+				head ??= heads.find((h) => name(s).startsWith(name(h) + ' ') || s.id === 'p' + h.id) ?? null
+				if (head) return { key: 'set-' + head.id, label: head.n?.[ui] ?? name(head) }
+				const k = MTG_TYPES[s.st] ?? 'other'
+				return { key: k, label: THEME_LABELS.mtg[k][ui === 'en' ? 1 : 0] }
+			})
+		},
 		ocr: { code: [[0.905, 0.99, 0.02, 0.62], [0.88, 0.995, 0, 1]], name: [0.035, 0.095, 0.06, 0.72] },
 		index: (sets, catalogs) => buildMtgIndex(sets, catalogs),
 		parse: (texts) => parseMtgText(texts.code),

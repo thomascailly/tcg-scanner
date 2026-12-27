@@ -28,7 +28,7 @@ const setIdx = new Map()
 for (const s of setsApi.sort((a, b) => (a.released_at ?? '').localeCompare(b.released_at ?? ''))) {
 	if (s.digital || SKIP_SET_TYPES.has(s.set_type)) continue
 	setIdx.set(s.code, sets.length)
-	sets.push({ id: s.code, n: { en: s.name, fr: s.name }, d: s.released_at, t: s.printed_size ?? s.card_count ?? 0, ab: s.code.toUpperCase(), st: s.set_type })
+	sets.push({ id: s.code, n: { en: s.name, fr: s.name }, d: s.released_at, t: s.printed_size ?? s.card_count ?? 0, ab: s.code.toUpperCase(), st: s.set_type, ...(s.parent_set_code ? { pa: s.parent_set_code } : {}) })
 }
 
 const en = new Map(), fr = new Map()
