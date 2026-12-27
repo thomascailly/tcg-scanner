@@ -159,9 +159,14 @@ def check_backup(cdp):
 	if 'Success' not in out:
 		print('BACKUP SKIPPED: the emulator did not run the backup')
 		return None
+	print('data folders:', adb('shell', 'run-as', PKG, 'sh', '-c', 'du -sk app_webview/Default/* 2>/dev/null | sort -n | tail -8', check=False))
 	adb('shell', 'pm', 'clear', PKG)
-	out = adb('shell', 'bmgr', 'restore', PKG, check=False)
-	print('restore:', out.strip()[-300:])
+	sets = adb('shell', 'bmgr', 'list', 'sets', check=False)
+	print('sets:', sets.strip())
+	token = next(iter(re.findall(r'^\s*([0-9a-f]+)\s*:', sets, re.M)), None)
+	r = subprocess.run(['adb', 'shell', 'bmgr', 'restore', *([token] if token else []), PKG], capture_output=True, text=True)
+	print('restore:', (r.stdout + r.stderr).strip()[-400:])
+	time.sleep(3)
 	adb('shell', 'pm', 'grant', PKG, 'android.permission.CAMERA', check=False)
 	adb('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1')
 	cdp2 = connect()
