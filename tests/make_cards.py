@@ -25,11 +25,15 @@ def card(name, hp, bottom, path, w=630, h=880, seed=1):
 c1 = card('Dracaufeu-ex', 'PV 330', 'G  MEW FR  006/165', 'card_fr.jpg')
 card('Charizard', '120 HP', '4/102', 'card_old.jpg', seed=2)
 card('Pikachu', '60', 'SV2a  025/165', 'card_ja.jpg', seed=3)
-# Image caméra 720x960 (3:4) : la carte occupe le gabarit (74 % de la largeur), sur fond de table
+# Image caméra 720x960 (3:4) : la carte remplit le cadre du scanner tel qu'il s'affiche sur un
+# téléphone de 390 x 844 (68 % de la largeur, centrée un peu au-dessus du milieu), sur fond de table
 frame = Image.new('RGB', (720, 960), (70, 55, 40))
-cw = int(720 * 0.74 * 0.97); ch = int(cw * 88 / 63)
-frame.paste(c1.resize((cw, ch)), ((720 - cw)//2, (960 - ch)//2))
+cw = int(720 * 0.68); ch = int(cw * 88 / 63)
+frame.paste(c1.resize((cw, ch)), ((720 - cw)//2, int(960 * 0.46) - ch//2))
 frame.save('camera_frame.png')
+# Fausse caméra pour Chrome (tests/e2e.py)
+import subprocess
+subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-loop', '1', '-i', 'camera_frame.png', '-frames:v', '20', '-pix_fmt', 'yuv420p', 'camera.y4m'], check=True)
 print('ok', cw, ch)
 
 # Magic : bordure noire, ligne de collection en blanc en bas à gauche

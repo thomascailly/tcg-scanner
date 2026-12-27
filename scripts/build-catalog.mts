@@ -54,6 +54,7 @@ interface OutCard {
 	rm?: string        // marque de régulation
 	il?: string        // illustrateur
 	d?: number[]       // numéros Pokédex
+	hp?: number        // points de vie (PV / HP), lus par le scanner pour départager deux cartes
 	v: OutVariant[]
 }
 
@@ -159,6 +160,7 @@ for (const { dir, region } of REGIONS) {
 					rm: card.regulationMark,
 					il: card.illustrator,
 					d: card.dexId,
+					hp: typeof card.hp === 'number' ? card.hp : undefined,
 					v: normVariants(card),
 				}
 				for (const lang of langs) {

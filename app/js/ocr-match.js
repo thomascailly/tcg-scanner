@@ -91,6 +91,16 @@ export function parseCardText(text) {
 	return out
 }
 
+/** HP (PV) read top right of a Pokémon card: "PV 330", "HP120", "330". Multiples of 10 from 30 to 400. */
+export function parseHp(text) {
+	const raw = String(text ?? '').toUpperCase().replace(/[OQD]/g, '0').replace(/[IL|]/g, '1')
+	for (const m of raw.matchAll(/(\d{2,3})/g)) {
+		const n = Number(m[1])
+		if (n >= 30 && n <= 400 && n % 10 === 0) return n
+	}
+	return null
+}
+
 /**
  * Prépare les tables de recherche : code d'extension -> extensions, total -> extensions,
  * et pour chaque langue : extension -> numéro normalisé -> cartes.
@@ -179,6 +189,8 @@ export function matchCard(parsed, nameText, lang, index, limit = 6) {
 		}
 		for (const r of list) r.score += 1.5 * nameScore(r.card.n, nameText)
 	}
+	// HP read on the card: same name, other HP is another card
+	if (parsed.hp) for (const r of list) if (r.card.hp) r.score += r.card.hp === parsed.hp ? 0.8 : -0.8
 	list.sort((a, b) => b.score - a.score || (sets[b.card.s].d ?? '').localeCompare(sets[a.card.s].d ?? ''))
 	return list.filter((r) => r.score >= 1).slice(0, limit)
 }

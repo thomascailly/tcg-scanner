@@ -9,7 +9,7 @@ Appli web installable sur téléphone, prévue pour devenir une appli Android (C
 | --- | --- |
 | Recherche : colonne des sagas à gauche, onglets Dernières sorties / thèmes / Tendances, page d'extension triée (numéro, prix, nom ; langue) | ✅ |
 | Recherche par nom, extension ou numéro (`6/165`, `LOB-FR119`, `OP01-001`) | ✅ |
-| Scan caméra en continu, jeu et langue reconnus sur la carte, mode Auto ou Avec vérification (langue modifiable), un panier à valider à la fin (classeur et langue par ligne) | ✅ (Tesseract, sur le téléphone) |
+| Scan caméra en continu sur un seul écran : jeu reconnu sur la carte ou choisi d'un geste, langue lue sur la carte, PV des cartes Pokémon pour départager, meilleur objectif choisi seul, mode Auto ou Avec vérification (langue et version normale/holo/reverse modifiables), panier à valider à la fin | ✅ (Tesseract, sur le téléphone) |
 | Base vérifiée à chaque ouverture du scanner (rechargée si le job de nuit a publié une version plus récente) | ✅ |
 | Nom du compte demandé au premier lancement ; profil avec valeur totale des collections, répartition par saga | ✅ (local en attendant les comptes) |
 | Cote : Cardmarket (€) si disponible, sinon TCGplayer converti au taux BCE | ✅ (Cardmarket dès le premier job de nuit) |

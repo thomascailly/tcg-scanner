@@ -6,7 +6,7 @@
 // for the picture to change (next card) before reading again.
 import { CONFIG } from './config.js'
 import { GAMES } from './games.js'
-import { guessGame } from './ocr-match.js'
+import { guessGame, parseHp } from './ocr-match.js'
 
 const CODE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/&-• '
 let worker = null, workerPromise = null
@@ -167,6 +167,12 @@ export async function readCard(card, game, lang, index) {
 	if (!clear) {
 		await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '' })
 		texts.name = (await w.recognize(strip(card, g.ocr.name))).data.text
+		// Pokémon: the HP, top right, big print; tells apart two cards of the same name
+		if (g.ocr.hp) {
+			await w.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: 'HPVKOo0123456789 ' })
+			texts.hp = (await w.recognize(strip(card, g.ocr.hp))).data.text
+			parsed.hp = parseHp(texts.hp) ?? parseHp(texts.name)
+		}
 		results = g.match(parsed, texts.name, lang, index)
 	}
 	return { texts, parsed, results, strong: isStrong(results) }
@@ -189,6 +195,7 @@ async function readGame(card, game, ctx) {
 const isStrong = (results) => !!results[0] && results[0].score >= 3 && !(results[1] && results[1].score >= results[0].score - 0.3)
 
 export async function readAny(card, ctx) {
+	if (ctx.only) return readGame(card, ctx.only, ctx)     // game picked by the user: no guessing
 	let first = null
 	if (ctx.sticky) {
 		first = await readGame(card, ctx.sticky, ctx)
@@ -240,6 +247,36 @@ export class Scanner {
 	stop() { this.running = false; clearTimeout(this.timer); this.stopStream() }
 	pause() { this.paused = true }
 	resume({ unlock = false } = {}) { if (unlock) this.lock = null; this.paused = false; this.lastTop = null }
+
+	/**
+	 * Back cameras, best first for reading a card at 15-25 cm: phones often hand out the ultra-wide or
+	 * a fixed-focus lens by default. Each one is opened for a moment to read what it can do; the main
+	 * lens has continuous focus, the flash, the highest resolution and is usually "camera 0".
+	 * Needs the camera permission (for the labels); stops the current stream.
+	 */
+	async rankCameras() {
+		const all = await this.cameras()
+		if (all.length < 2) return all
+		this.stopStream()
+		const scored = []
+		for (const d of all) {
+			let caps = {}
+			try {
+				const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: d.deviceId } } })
+				caps = st.getVideoTracks()[0]?.getCapabilities?.() ?? {}
+				st.getTracks().forEach((t) => t.stop())
+			} catch { continue }
+			let score = 0
+			if ((caps.focusMode ?? []).includes('continuous')) score += 3
+			if (caps.torch) score += 2
+			if ((caps.width?.max ?? 0) >= 3000 || (caps.height?.max ?? 0) >= 3000) score += 1
+			if (/(^|\D)0, facing back|camera2? 0\b/i.test(d.label)) score += 2
+			if (/ultra|wide|macro|tele|depth|infrared/i.test(d.label)) score -= 3
+			scored.push({ device: d, score })
+		}
+		scored.sort((a, b) => b.score - a.score)
+		return scored.map((x) => x.device)
+	}
 
 	/** Back cameras (needs camera permission first, for the labels). */
 	async cameras() {

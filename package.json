@@ -1,6 +1,6 @@
 {
   "name": "classeur-tcg",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Scanner, collection et cote des cartes Pokémon, Magic, Yu-Gi-Oh! et One Piece",
   "scripts": {
     "test": "node scripts/test-ocr-match.mjs build/data/pokemon build/data/mtg build/data/yugioh build/data/onepiece && python3 tests/e2e.py",

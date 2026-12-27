@@ -106,7 +106,8 @@ try:
         # Scanner, check mode: the fake camera films "Dracaufeu-ex  MEW FR 006/165"
         page.goto(URL + '#/scan')
         page.wait_for_function('document.querySelector("#cam video")?.videoWidth > 0', timeout=90000)
-        check('scanner: no game or card-language row', page.locator('[data-sg]').count() == 0 and page.locator('#clang').count() == 0)
+        check('scanner: Auto + 4 game buttons on the picture, no language row', page.locator('.gamepick [data-sg]').count() == 5 and page.locator('#clang').count() == 0)
+        check('scanner: fits the screen, nothing to scroll', page.evaluate('document.documentElement.scrollHeight <= innerHeight + 2'), page.evaluate('[document.documentElement.scrollHeight, innerHeight]'))
         t0 = time.time()
         page.wait_for_selector('#proposal:not([hidden]) #pr-ok', timeout=120000)
         prop = page.locator('#proposal').inner_text()
@@ -119,22 +120,23 @@ try:
         page.click('#proposal [data-lang=fr]')
         page.wait_for_function("document.querySelector('#proposal b')?.textContent === 'Dracaufeu-ex'", timeout=20000)
         page.click('#pr-ok')
-        page.wait_for_selector('#recent [data-rm]', timeout=5000)
+        page.wait_for_selector('#cartbar #undo', timeout=5000)
         check('check mode: card goes to the basket', cart_count(page) == 1 and page.locator('#cart-dot').inner_text() == '1')
+        check('basket bar: last card, count, undo', page.locator('#cartbar img').count() == 1 and '1 carte' in page.locator('#cartbar').inner_text())
+        page.screenshot(path=f'{SHOTS}/3b-scanner.png')
         page.wait_for_timeout(5000)
         check('same card still in frame: not proposed again', page.locator('#proposal').is_hidden() and cart_count(page) == 1)
-        page.click('#recent [data-rm]'); page.wait_for_timeout(400)
-        check('remove from the basket', cart_count(page) == 0)
+        page.click('#cartbar #undo'); page.wait_for_timeout(400)
+        check('undo the last card', cart_count(page) == 0)
 
         # Auto mode: straight to the basket, once
         page.click('[data-mode=auto]')
         page.evaluate("window.__app.state.scanner.resume({ unlock: true })")
-        page.wait_for_selector('#recent [data-rm]', timeout=120000)
+        page.wait_for_selector('#cartbar #undo', timeout=120000)
         check('auto mode: added with no confirmation', page.locator('#proposal').is_hidden())
         page.wait_for_timeout(6000)
         check('auto mode: no duplicate while the card stays', cart_count(page) == 1, str(cart_count(page)))
-        page.wait_for_selector('#cartbar:not([hidden])', timeout=5000)
-        check('basket bar under the camera', 'Panier' in page.locator('#cartbar').inner_text())
+        check('basket bar under the camera', '1 carte' in page.locator('#cartbar').inner_text())
         page.screenshot(path=f'{SHOTS}/4-auto.png', full_page=True)
 
         # Imported photos always ask: old card without set code, Japanese card
@@ -163,6 +165,15 @@ try:
         txt = page.locator('#proposal').inner_text()
         check('Yu-Gi-Oh!: game found, card recognized (LOB-FR119)', 'Cupidit' in txt and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, txt[:200])
         page.click('#pr-skip')
+        # Game picked by hand: only Magic is read
+        page.click('.gamepick [data-sg=mtg]')
+        page.wait_for_timeout(500)
+        page.evaluate("window.__app.state.scanner.pause()")
+        page.set_input_files('#photo', os.path.join(ROOT, 'card_mtg.jpg'))
+        page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
+        check('Magic picked by hand: card recognized', 'Sheoldred' in page.locator('#proposal').inner_text())
+        page.click('#pr-skip')
+        page.click('.gamepick [data-sg=auto]')
 
         # A newer build online: the scanner reloads the database when it opens
         page.goto(URL + '#/binders'); page.wait_for_selector('.kpis')

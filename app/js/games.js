@@ -44,7 +44,7 @@ export const GAMES = {
 		inLatest: (set) => set.rg !== 'ja',     // Japanese sets stay in their own tab
 		theme: (set) => (set.rg === 'ja' ? 'ja' : set.se),
 		themeLabel: (key, set, ui) => (key === 'ja' ? (ui === 'en' ? 'Japanese sets' : 'Extensions japonaises') : set.sn?.[ui] ?? set.sn?.en ?? key),
-		ocr: { code: [[0.875, 0.995, 0, 1], [0.83, 0.96, 0, 1]], name: [0.025, 0.105, 0.04, 0.78] },
+		ocr: { code: [[0.875, 0.995, 0, 1], [0.83, 0.96, 0, 1]], name: [0.025, 0.105, 0.04, 0.78], hp: [0.02, 0.105, 0.6, 0.93] },
 		index: (sets, catalogs) => buildScanIndex(sets, catalogs),
 		parse: (texts) => parseCardText(texts.code),
 		match: (parsed, name, lang, index) => matchCard(parsed, name, lang, index),

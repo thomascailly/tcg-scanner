@@ -1,9 +1,10 @@
 /*
  * Classeur TCG — design tokens. Rules (docs/DESIGN.md):
  *  - graphite surfaces and white text carry the interface; colour is a signal, never a decoration;
- *  - magenta (--accent) marks what to press next and where you are: one primary button per screen,
- *    the current tab, focus, the scan frame;
- *  - game colours only say which game (badges, tiles); green and orange only say a price moves;
+ *  - blue marks what to press next and where you are: --accent fills the one primary button per screen,
+ *    --accent-hi draws the current tab, the selection, focus and the scan frame;
+ *  - game colours only say which game (badges, tiles); green and red only say a price moves (red also
+ *    marks buttons that erase);
  *  - text contrast at least 4.5:1, touch targets at least 44 px, radius 6 / 10 / 16.
  */
 @font-face {
@@ -18,12 +19,13 @@
 	--line: #353a47;
 	--ink: #f5f6f8;
 	--muted: #a4abb9;
-	--accent: #ff3d8b;
-	--accent-ink: #1c0711;
+	--accent: #2a5cff;
+	--accent-ink: #ffffff;
+	--accent-hi: #6e95ff;
 	--up: #3ddc84;
-	--down: #ff7a45;
+	--down: #ff5d5d;
 	--warn: #ffb020;
-	--pk: #ffd23f; --mtg: #6f8cff; --ygo: #a77bff; --op: #36c5f0;
+	--pk: #ffd23f; --mtg: #ff9f43; --ygo: #a77bff; --op: #22c7a9;
 	--badge-ink: #14161c;
 	--r-s: 6px; --r-m: 10px; --r-l: 16px;
 	--tabs: 62px;
@@ -42,8 +44,8 @@ body {
 }
 button, input, select, textarea { font: inherit; color: inherit }
 button { cursor: pointer }
-a { color: var(--accent) }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+a { color: var(--accent-hi) }
+:focus-visible { outline: 2px solid var(--accent-hi); outline-offset: 2px }
 h1 { font-size: 26px; line-height: 1.15; margin: 6px 0 12px; font-weight: 800; font-stretch: 112%; letter-spacing: -0.01em }
 h2 { font-size: 18px; line-height: 1.3; margin: 26px 0 8px; font-weight: 700; font-stretch: 106% }
 .price, .bigprice, .kpis dd, .summary b, .stepper span, .tabs .count { font-variant-numeric: tabular-nums }
@@ -76,8 +78,8 @@ main:focus { outline: none }
 .tabs a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; text-decoration: none; font-size: 12px; font-weight: 600; color: var(--muted) }
 .tabs svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
 .tabs a[aria-current=page] { color: var(--ink) }
-.tabs a[aria-current=page] svg { stroke: var(--accent) }
-.tabs a[aria-current=page]::before { content: ""; position: absolute; top: 0; left: 50%; width: 28px; height: 3px; margin-left: -14px; border-radius: 0 0 3px 3px; background: var(--accent) }
+.tabs a[aria-current=page] svg { stroke: var(--accent-hi) }
+.tabs a[aria-current=page]::before { content: ""; position: absolute; top: 0; left: 50%; width: 28px; height: 3px; margin-left: -14px; border-radius: 0 0 3px 3px; background: var(--accent-hi) }
 
 /* Controls */
 .btn {
@@ -171,21 +173,32 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 
 /* Scanner */
 .scanbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center }
-.cam { position: relative; width: 100%; max-width: 520px; max-height: 60vh; margin: 8px auto 0; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; background: #000; cursor: crosshair }
+.cam { position: relative; width: 100%; max-width: 520px; max-height: 60vh; margin: 8px auto 0; aspect-ratio: 3 / 4; border-radius: var(--r-m); overflow: hidden; background: #000; cursor: crosshair }
 .cam video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
-.guide { position: absolute; left: 50%; top: 50%; height: 84%; max-width: 86%; aspect-ratio: 63 / 88; transform: translate(-50%, -50%); border-radius: 12px; box-shadow: 0 0 0 9999px #000a; border: 2px solid var(--accent) }
-.status { position: absolute; left: 10px; top: 10px; background: #000c; color: #fff; padding: 3px 10px; border-radius: 6px; font-size: 13px }
+.guide { position: absolute; left: 50%; top: 50%; height: 84%; max-width: 86%; aspect-ratio: 63 / 88; transform: translate(-50%, -50%); border-radius: 12px; box-shadow: 0 0 0 9999px #000a; border: 2px solid var(--accent-hi); pointer-events: none }
+.status { position: absolute; left: 10px; top: 10px; z-index: 2; background: #000c; color: #fff; padding: 3px 10px; border-radius: var(--r-s); font-size: 13px; max-width: calc(100% - 80px) }
 .status[data-k=blur] { color: var(--warn) }
-.focus-dot { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border: 2px solid var(--accent); border-radius: 50%; pointer-events: none }
-.camtools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 10px 0 0 }
-.tool { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 12px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--s1); font-size: 14px; font-weight: 600 }
-.tool[aria-pressed=true] { background: var(--ink); color: var(--bg) }
-#hint { text-align: center }
+.focus-dot { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border: 2px solid var(--accent-hi); border-radius: 50%; pointer-events: none }
+
+/* Scanner page: fits the screen, nothing to scroll. Buttons sit on the picture, the basket bar under it */
+.scanpage { display: flex; flex-direction: column; gap: 10px; min-height: 440px;
+	height: calc(100dvh - var(--headh) - var(--tabs) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 40px) }
+.scanpage .cam { flex: 1 1 auto; min-height: 0; max-height: none; aspect-ratio: auto; max-width: 560px; margin: 0 auto; container-type: size }
+.scanpage .guide { top: 46%; height: min(76cqh, calc(84cqw * 88 / 63)); max-width: none }
+.camtools { position: absolute; top: 10px; right: 10px; z-index: 2; display: flex; flex-direction: column; gap: 8px }
+.iconbtn { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; border-radius: 50%; border: 1px solid rgb(255 255 255 / 0.2); background: rgb(0 0 0 / 0.55); color: #fff; cursor: pointer }
+.iconbtn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.iconbtn[aria-pressed=true] { background: var(--accent); border-color: var(--accent) }
+.gamepick { position: absolute; left: 0; right: 0; bottom: 10px; z-index: 2; display: flex; justify-content: center; gap: 8px; padding: 0 8px }
+.gamepick button { height: 46px; min-width: 46px; padding: 3px; display: grid; place-items: center; border-radius: 13px; border: 2px solid transparent; background: rgb(0 0 0 / 0.55); color: #fff; font-size: 14px; font-weight: 700 }
+.gamepick button[data-sg=auto] { padding: 0 14px; border-radius: 23px }
+.gamepick button[aria-pressed=true] { border-color: var(--accent-hi); background: rgb(0 0 0 / 0.75) }
+.gamepick .badge { width: 36px; height: 36px; border-radius: 9px; font-size: 11px }
 /* The proposal sits right above the tab bar so it is seen without scrolling; the camera waits behind it */
 .proposal {
 	position: fixed; left: 50%; transform: translateX(-50%); width: min(calc(100% - 24px), 560px); z-index: 25;
 	bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 8px); max-height: calc(100dvh - var(--tabs) - 120px); overflow: auto;
-	padding: 12px; border: 1px solid var(--accent); border-radius: 10px; background: var(--s1); box-shadow: 0 -6px 24px #0009;
+	padding: 12px; border: 1px solid var(--accent-hi); border-radius: 10px; background: var(--s1); box-shadow: 0 -6px 24px #0009;
 }
 .proposal h2 { margin: 0 0 10px }
 .match { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 10px; align-items: center }
@@ -207,7 +220,7 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 .sheet input[type=text] { margin-top: 8px }
 .choices { display: grid; gap: 8px; margin: 12px 0 }
 .choice { min-height: 52px; padding: 12px 16px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--s2); font-size: 17px; font-weight: 650; text-align: left }
-.choice[aria-pressed=true] { border-color: var(--accent) }
+.choice[aria-pressed=true] { border-color: var(--accent-hi) }
 .welcome { position: fixed; inset: 0; z-index: 80; background: var(--bg); display: grid; place-items: center; padding: 24px }
 .welcome > div { width: 100%; max-width: 380px }
 .welcome h1 { font-size: 24px }
@@ -221,7 +234,7 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 .ad .creative div { width: min(86vw, 420px); aspect-ratio: 1; border-radius: 10px; border: 1px dashed var(--line); display: grid; place-content: center; gap: 6px; color: var(--muted) }
 .ad .creative b { font-size: 22px; color: var(--ink) }
 .ad p { text-align: center; color: var(--muted) }
-.toast { position: fixed; left: 50%; bottom: calc(var(--tabs) + 16px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: var(--r-s); font-size: 14px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 70; max-width: 90vw }
+.toast { position: fixed; left: 50%; top: calc(var(--headh) + env(safe-area-inset-top) + 8px); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: var(--r-s); font-size: 14px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity 0.2s; z-index: 70; max-width: 90vw }
 .toast.show { opacity: 1 }
 .settings section { padding: 4px 0 14px; border-bottom: 1px solid var(--line) }
 .settings section:last-child { border-bottom: 0 }
@@ -240,10 +253,15 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 }
 .rail a { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 9px 4px; border-left: 3px solid transparent;
 	text-decoration: none; color: var(--muted); font-size: 11px; line-height: 1.2; text-align: center }
-.rail a[aria-current] { color: var(--ink); border-left-color: var(--accent); background: var(--s2) }
+.rail a[aria-current] { color: var(--ink); border-left-color: var(--accent-hi); background: var(--s2) }
 .badge { width: 40px; height: 40px; flex: none; border-radius: var(--r-m); display: grid; place-items: center; font: 800 12px/1 var(--font); font-stretch: 112%; color: var(--badge-ink) }
 .badge.pk { background: var(--pk) } .badge.mtg { background: var(--mtg) } .badge.ygo { background: var(--ygo) } .badge.op { background: var(--op) }
 .badge.all { background: var(--s2); color: var(--ink); border: 1px solid var(--line) }
+/* The artwork covers the letters; a thin ring in the game's colour keeps the game recognisable */
+.badge { position: relative; overflow: hidden }
+.badge > i { position: absolute; inset: 0; background-repeat: no-repeat; border-radius: inherit; box-shadow: inset 0 0 0 2px var(--gc, transparent) }
+.badge.pk { --gc: var(--pk) } .badge.mtg { --gc: var(--mtg) } .badge.ygo { --gc: var(--ygo) } .badge.op { --gc: var(--op) }
+.rail a[aria-current] .badge { outline: 2px solid var(--accent-hi); outline-offset: 2px }
 .badge.all svg { width: 20px; height: 20px; fill: currentColor }
 .browse-main { padding: 12px 16px 0 0; min-width: 0 }
 .browse-main h1 { margin-top: 4px }
@@ -300,10 +318,14 @@ i.fanimg { background: rgb(255 255 255 / 0.55); border: 2px solid rgb(0 0 0 / 0.
 .cartbar {
 	position: sticky; bottom: calc(var(--tabs) + env(safe-area-inset-bottom) + 10px); z-index: 15; margin-top: 16px;
 	display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px;
-	border: 1px solid var(--line); border-radius: 10px; background: var(--s1); font-weight: 600; font-size: 14px;
+	border: 1px solid var(--line); border-radius: var(--r-m); background: var(--s1); font-weight: 600; font-size: 14px;
 }
+.scanpage .cartbar { position: static; margin: 0; flex: none; min-height: 58px; padding: 8px 10px }
+.cartbar .thumb { width: 30px; border-radius: 3px }
+.cb-text { flex: 1; display: flex; flex-direction: column; line-height: 1.25; min-width: 0 }
+.cb-text b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .cartbar[data-under] { visibility: hidden }
-.cartbar .btn { min-height: 38px; padding: 6px 12px; font-size: 14px }
+.cartbar .btn { min-height: 40px; padding: 6px 12px; font-size: 14px; flex: none }
 .cartlist { list-style: none; margin: 8px 0; padding: 0 }
 .cartline { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--line) }
 .cartline .thumb { width: 56px }

@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey, parseOpText, buildOpIndex, matchOp, guessGame } from '../app/js/ocr-match.js'
+import { parseCardText, buildScanIndex, matchCard, normNumber, nameScore, parseMtgText, buildMtgIndex, matchMtg, parseYgoText, buildYgoIndex, matchYgo, codeKey, parseOpText, buildOpIndex, matchOp, guessGame, parseHp } from '../app/js/ocr-match.js'
 import { existsSync } from 'node:fs'
 
 const DATA = process.argv[2] ?? 'build/data/pokemon'
@@ -135,6 +135,15 @@ if (OP && existsSync(join(OP, 'catalog-en.json'))) {
 		assert.ok(r.length && r[0].card.n === 'Trafalgar Law')
 	})
 }
+
+t('PV lus en haut à droite', () => {
+	assert.equal(parseHp('PV 330'), 330); assert.equal(parseHp('HP12O'), 120); assert.equal(parseHp('Dracaufeu-ex PV330'), 330)
+	assert.equal(parseHp('PV 35'), null); assert.equal(parseHp(''), null)
+})
+t('PV : départage deux cartes du même nom sans numéro lisible', () => {
+	const withHp = matchCard({ ...parseCardText(''), hp: 330 }, 'Dracaufeu-ex', 'fr', index)
+	assert.ok(withHp.length && withHp[0].card.hp === 330, JSON.stringify(withHp.slice(0, 3).map((r) => [r.card.i, r.card.hp, r.score])))
+})
 
 t('jeu deviné : un code et un numéro suffisent', () => {
 	const codes = { pokemon: new Set(['MEW', 'SVI', 'PAR']), mtg: new Set(['DMU', 'BLB', 'ONE']) }

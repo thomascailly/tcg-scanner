@@ -28,6 +28,7 @@ import { nameScore } from './ocr-match.js'
 		indexes: {},
 		indexOrder: [],
 		codeSets: null,
+		showcase: null,
 		cleanup: null,
 	}
 	/** Card language for a game: the last one picked, else the interface language if the game has it. */
@@ -63,7 +64,7 @@ import { nameScore } from './ocr-match.js'
 
 	/** Set logo (Pokémon logo, Magic set symbol), or its code drawn as text. */
 	// Game colours (same as --pk, --mtg, --ygo, --op in the stylesheet), for drawn placeholders
-	const GAME_INK = { pokemon: '#ffd23f', mtg: '#6f8cff', yugioh: '#a77bff', onepiece: '#36c5f0' }
+	const GAME_INK = { pokemon: '#ffd23f', mtg: '#ff9f43', yugioh: '#a77bff', onepiece: '#22c7a9' }
 	const BLANK_CARD = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 63 88'><rect width='63' height='88' rx='4' fill='#f5f6f8' fill-opacity='.6'/></svg>`)
 	function setLogo(g, set, lang) {
 		const txt = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 40'><rect width='72' height='40' rx='6' fill='#272b36'/><text x='36' y='25' font-family='sans-serif' font-size='12' font-weight='700' fill='${GAME_INK[g]}' text-anchor='middle'>${String(set.ab || set.id).replace(/[<&'"]/g, '').slice(0, 9)}</text></svg>`
@@ -136,12 +137,20 @@ import { nameScore } from './ocr-match.js'
 
 	// ---------- browse: games column, game page, set page ----------
 	const BADGE = { pokemon: 'pk', mtg: 'mtg', yugioh: 'ygo', onepiece: 'op' }
+	/** A game's badge: the artwork of a well-known card of that game (picked each night), on the game's
+	 *  colour; its letters show if the picture cannot load. */
+	function gameBadge(g, cls = '') {
+		const b = state.showcase?.games?.[g]?.badge
+		const pic = b ? `<i style="background-image:url('${esc(b.url)}');background-size:${esc(b.crop[0])};background-position:${esc(b.crop[1])} ${esc(b.crop[2])}"></i>` : ''
+		return `<span class="badge ${BADGE[g]}${cls ? ' ' + cls : ''}" aria-hidden="true">${GAMES[g].short}${pic}</span>`
+	}
+	async function ensureShowcase() { state.showcase ??= await loadShowcase(); return state.showcase }
 	function rail(active) {
 		const item = (id, label, badge) => `<a href="#/g/${id}" ${active === id ? 'aria-current="page"' : ''}>${badge}<span>${esc(label)}</span></a>`
 		const grid = `<span class="badge all" aria-hidden="true"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="7" height="7" rx="1.5"/><rect x="11" y="2" width="7" height="7" rx="1.5"/><rect x="2" y="11" width="7" height="7" rx="1.5"/><rect x="11" y="11" width="7" height="7" rx="1.5"/></svg></span>`
 		return `<nav class="rail" aria-label="${t('browse.sagas')}">
 			${item('all', t('browse.all'), grid)}
-			${GAME_IDS.map((g) => item(g, GAMES[g].name, `<span class="badge ${BADGE[g]}" aria-hidden="true">${GAMES[g].short}</span>`)).join('')}
+			${GAME_IDS.map((g) => item(g, GAMES[g].name, gameBadge(g))).join('')}
 		</nav>`
 	}
 	function setRow(g, x, lang, { showGame = false } = {}) {
@@ -155,6 +164,7 @@ import { nameScore } from './ocr-match.js'
 	async function viewBrowse(g = settings.get('browseGame', 'all'), tab = null) {
 		if (g !== 'all' && !GAMES[g]) g = 'all'
 		settings.set('browseGame', g)
+		await ensureShowcase()
 		view.innerHTML = `<div class="browse">${rail(g)}<section class="browse-main" id="bm"><p class="loading-line">${t('browse.loadingSets')}</p></section></div>`
 		const main = $('#bm')
 		if (g === 'all') return browseAll(main)
@@ -167,7 +177,7 @@ import { nameScore } from './ocr-match.js'
 		const all = {}
 		await Promise.all(GAME_IDS.map((g) => loadSets(g).then((s) => { all[g] = s }).catch(() => null)))
 		const games = GAME_IDS.filter((g) => all[g])
-		const show = (await loadShowcase())?.games ?? {}
+		const show = (await ensureShowcase())?.games ?? {}
 		const tiles = games.map((g) => {
 			const cards = all[g].reduce((a, s) => a + (s.t || 0), 0)
 			// Three of the game's most valuable recent cards, fanned like the logo; blank cards if none
@@ -535,52 +545,82 @@ import { nameScore } from './ocr-match.js'
 		return out
 	}
 
+	const ICON = {
+		torch: '<svg viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>',
+		lens: '<svg viewBox="0 0 24 24"><path d="M3 8h3.5L8 5.5h8L17.5 8H21v11H3z"/><path d="M8.8 13.2a3.3 3.3 0 0 1 6-1.6"/><path d="M15.2 13.8a3.3 3.3 0 0 1-6 1.6"/><path d="M14.9 9.6v2h-2M9.1 17.4v-2h2"/></svg>',
+		photo: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5.5-5.5L6 20"/></svg>',
+	}
+
 	async function viewScan() {
 		const mode = settings.get('scanMode', 'check')
+		const pick = ['auto', ...GAME_IDS].includes(settings.get('scanPick', 'auto')) ? settings.get('scanPick', 'auto') : 'auto'
+		await ensureShowcase()
+		// Everything on one screen: mode, picture with its buttons and the game choice, then the basket bar
 		view.innerHTML = `
-			<div class="scanbar">
-				<div class="seg" role="group" aria-label="${t('scan.mode')}">
-					<button data-mode="auto" aria-pressed="${mode === 'auto'}">${t('scan.mode.auto')}</button>
-					<button data-mode="check" aria-pressed="${mode === 'check'}">${t('scan.mode.check')}</button>
+			<div class="scanpage">
+				<div class="scanbar">
+					<div class="seg" role="group" aria-label="${t('scan.mode')}">
+						<button data-mode="auto" aria-pressed="${mode === 'auto'}">${t('scan.mode.auto')}</button>
+						<button data-mode="check" aria-pressed="${mode === 'check'}">${t('scan.mode.check')}</button>
+					</div>
 				</div>
+				<div class="cam" id="cam">
+					<video playsinline muted autoplay></video>
+					<div class="guide" id="guide" aria-hidden="true"></div>
+					<span class="status" id="st">${t('scan.status.start')}</span>
+					<span class="focus-dot" id="fdot" hidden></span>
+					<div class="camtools">
+						<button class="iconbtn" id="torch" hidden aria-pressed="false" aria-label="${t('scan.torch')}" title="${t('scan.torch')}">${ICON.torch}</button>
+						<button class="iconbtn" id="lens" hidden aria-label="${t('scan.lens')}" title="${t('scan.lens')}">${ICON.lens}</button>
+						<label class="iconbtn" for="photo" aria-label="${t('scan.photo')}" title="${t('scan.photo')}">${ICON.photo}</label><input id="photo" type="file" accept="image/*" hidden>
+					</div>
+					<div class="gamepick" role="group" aria-label="${t('scan.game')}">
+						<button data-sg="auto" aria-pressed="${pick === 'auto'}">${t('scan.gameAuto')}</button>
+						${GAME_IDS.map((g) => `<button data-sg="${g}" aria-pressed="${pick === g}" aria-label="${esc(GAMES[g].name)}" title="${esc(GAMES[g].name)}">${gameBadge(g)}</button>`).join('')}
+					</div>
+				</div>
+				<div id="camerr" class="camerr" hidden></div>
+				<div id="cartbar" class="cartbar"></div>
 			</div>
-			<p class="muted small" id="mode-help">${t(mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp')}</p>
-			<div class="cam" id="cam">
-				<video playsinline muted autoplay></video>
-				<div class="guide" id="guide" aria-hidden="true"></div>
-				<span class="status" id="st">${t('scan.status.start')}</span>
-				<span class="focus-dot" id="fdot" hidden></span>
-			</div>
-			<div class="camtools">
-				<button class="tool" id="lens" hidden>${t('scan.lens')}</button>
-				<button class="tool" id="torch" hidden aria-pressed="false">${t('scan.torch')}</button>
-				<label class="tool" for="photo">${t('scan.photo')}</label><input id="photo" type="file" accept="image/*" hidden>
-			</div>
-			<p class="muted small" id="hint">${t('scan.hint')}</p>
-			<div id="camerr" class="camerr" hidden></div>
-			<p class="muted small" id="dbline"></p>
-			<section id="proposal" class="proposal" hidden aria-live="polite"></section>
-			<section id="recent"></section>
-			<div id="cartbar" class="cartbar" hidden></div>`
+			<section id="proposal" class="proposal" hidden aria-live="polite"></section>`
 		const st = $('#st')
+		let focusTipShown = false
 		const status = (key, game) => {
 			st.textContent = t('scan.status.' + key, { game: game ? GAMES[game].name : '' }); st.dataset.k = key
-			if (key === 'blur') $('#hint').textContent = t('scan.focusHint')
+			if (key === 'blur' && !focusTipShown) { focusTipShown = true; toast(t('scan.focusHint')) }
 		}
 		$$('[data-mode]').forEach((b) => b.addEventListener('click', () => {
 			settings.set('scanMode', b.dataset.mode)
 			$$('[data-mode]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
-			$('#mode-help').textContent = t(b.dataset.mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp')
+			toast(t(b.dataset.mode === 'auto' ? 'scan.mode.autoHelp' : 'scan.mode.checkHelp'))
 		}))
-		renderRecent(); renderCartBar()
+		// Game picked by hand: only that game is read (faster); Auto finds it on the card
+		$$('[data-sg]').forEach((b) => b.addEventListener('click', async () => {
+			const g = b.dataset.sg
+			settings.set('scanPick', g)
+			$$('[data-sg]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)))
+			if (g !== 'auto') {
+				state.scanGame = g; settings.set('scanGame', g)
+				const scanning = scanner.running && !scanner.paused
+				if (scanning) scanner.pause()
+				status('catalog', g)
+				try { await scanIndex(g) } catch { /* retried at the next read */ }
+				if (scanning) { scanner.resume({ unlock: true }); status('looking') }
+			}
+		}))
+		renderCartBar()
 
 		const scanner = new Scanner({
 			video: $('#cam video'), container: $('#cam'), guide: $('#guide'),
 			onStatus: status,
-			getContext: () => ({
-				sticky: state.scanGame, lang: cardLang, codeSets: state.codeSets, onStatus: status,
-				getIndex: (g, o) => scanIndex(g, o),
-			}),
+			getContext: () => {
+				const p = settings.get('scanPick', 'auto')
+				return {
+					only: GAME_IDS.includes(p) ? p : null,
+					sticky: GAME_IDS.includes(p) ? p : state.scanGame, lang: cardLang, codeSets: state.codeSets, onStatus: status,
+					getIndex: (g, o) => scanIndex(g, o),
+				}
+			},
 			onResult: (r) => handleResult(r, { scanner }),
 		})
 		state.scanner = scanner
@@ -588,17 +628,17 @@ import { nameScore } from './ocr-match.js'
 		const here = () => location.hash.startsWith('#/scan') && state.scanner === scanner
 
 		// The picture first: the catalog and the reader load while the user frames the card
-		const camOk = await startCamera(scanner)
+		const camOk = await startCamera(scanner, status)
 		if (!here()) return
 
 		// Each time the scanner opens: is a newer nightly build online? If so, reload catalogs and prices
 		const updated = await checkUpdate()
 		if (updated) { state.indexes = {}; state.indexOrder = []; state.codeSets = null; toast(t('scan.updated', { date: fmtDate(updated) })) }
-		if (meta.built && $('#dbline')) $('#dbline').textContent = t('scan.dbDate', { date: new Date(meta.built).toLocaleString(ui() === 'en' ? 'en-GB' : 'fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) })
 		if (!here()) return
 		try {
-			if (camOk) status('catalog', state.scanGame)
-			await Promise.all([scanIndex(state.scanGame), scanCodeSets()])
+			const first = GAME_IDS.includes(pick) ? pick : state.scanGame
+			if (camOk) status('catalog', first)
+			await Promise.all([scanIndex(first), scanCodeSets()])
 			if (camOk) status('ocr')
 			await getOcr()
 		} catch (e) {
@@ -609,8 +649,8 @@ import { nameScore } from './ocr-match.js'
 		if (camOk) { status('looking'); scanner.run() }
 
 		// Tap on the picture to focus there
-		$('#cam').addEventListener('click', async (e) => {
-			const r = e.currentTarget.getBoundingClientRect()
+		$('#cam video').addEventListener('click', async (e) => {
+			const r = $('#cam').getBoundingClientRect()
 			const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height
 			const dot = $('#fdot'); dot.style.left = x * 100 + '%'; dot.style.top = y * 100 + '%'; dot.hidden = false
 			setTimeout(() => { dot.hidden = true }, 900)
@@ -627,15 +667,18 @@ import { nameScore } from './ocr-match.js'
 				const r = await readAny(card, scanner.getContext())
 				await handleResult({ ...r, picture: card, fromPhoto: true }, { scanner })
 			} finally {
-				if (here() && await startCamera(scanner)) { status('looking'); scanner.run() }
+				if (here() && await startCamera(scanner, status)) { status('looking'); scanner.run() }
 			}
 		})
 		// Open the gallery picker without keeping the camera busy (saves memory on Android)
 		$('label[for=photo]').addEventListener('click', () => scanner.stopStream())
 	}
 
-	/** Starts the camera; on failure says why and how to fix it. Returns true when the picture is live. */
-	async function startCamera(scanner) {
+	/**
+	 * Starts the camera; on failure says why and how to fix it. Returns true when the picture is live.
+	 * The first time (no lens saved), the back lenses are compared and the best one for close-ups is kept.
+	 */
+	async function startCamera(scanner, status) {
 		const box = $('#camerr'), st = $('#st')
 		if (!box) return false
 		box.hidden = true
@@ -646,6 +689,13 @@ import { nameScore } from './ocr-match.js'
 				// A saved camera may have disappeared, or the phone refuses the size asked: plainer request
 				settings.set('camera', null)
 				await scanner.start(undefined, { plain: true })
+			}
+			if (!settings.get('camera', null) && !settings.get('cameraPicked', false)) {
+				settings.set('cameraPicked', true)
+				status?.('lens')
+				const ranked = await scanner.rankCameras().catch(() => [])
+				if (ranked.length > 1) settings.set('camera', ranked[0].deviceId)
+				if (!scanner.stream) await scanner.start(settings.get('camera', null) || undefined)
 			}
 			await setupCameraTools(scanner)
 			return true
@@ -659,25 +709,24 @@ import { nameScore } from './ocr-match.js'
 			box.hidden = false
 			box.innerHTML = `<p>${esc(t('scan.cam.' + key, { err: [e?.name, e?.message].filter(Boolean).join(' : ') }))}</p>
 				<button class="btn" id="camretry">${t('scan.cam.retry')}</button>`
-			$('#camretry').onclick = async () => { if (await startCamera(scanner)) { $('#st').textContent = t('scan.status.looking'); scanner.run() } }
+			$('#camretry').onclick = async () => { if (await startCamera(scanner, status)) { $('#st').textContent = t('scan.status.looking'); scanner.run() } }
 			return false
 		}
 	}
 
 	async function setupCameraTools(scanner) {
 		const cams = await scanner.cameras()
-		if (!$('#lens')) return
-		if (cams.length > 1) {
-			const lens = $('#lens'); lens.hidden = false
-			lens.onclick = async () => {
-				const cur = scanner.track?.getSettings?.().deviceId
-				const i = cams.findIndex((c) => c.deviceId === cur)
-				const next = cams[(i + 1) % cams.length]
-				settings.set('camera', next.deviceId)
-				await scanner.start(next.deviceId)
-				setupTorch(scanner)
-				toast(`${t('scan.lens')} ${((i + 1) % cams.length) + 1}/${cams.length}`)
-			}
+		const lens = $('#lens')
+		if (!lens) return
+		lens.hidden = cams.length < 2
+		lens.onclick = async () => {
+			const cur = scanner.track?.getSettings?.().deviceId
+			const i = cams.findIndex((c) => c.deviceId === cur)
+			const next = cams[(i + 1) % cams.length]
+			settings.set('camera', next.deviceId)
+			await scanner.start(next.deviceId)
+			setupTorch(scanner)
+			toast(t('scan.lensN', { i: ((i + 1) % cams.length) + 1, n: cams.length }))
 		}
 		setupTorch(scanner)
 	}
@@ -686,6 +735,7 @@ import { nameScore } from './ocr-match.js'
 		const tb = $('#torch')
 		if (!tb) return
 		tb.hidden = !caps.torch
+		tb.setAttribute('aria-pressed', 'false')
 		tb.onclick = async () => { const on = tb.getAttribute('aria-pressed') !== 'true'; await scanner.setTorch(on); tb.setAttribute('aria-pressed', String(on)) }
 	}
 
@@ -722,12 +772,10 @@ import { nameScore } from './ocr-match.js'
 		return langs.includes(m.lang) ? m.lang : langs.includes(cardLang(g)) ? cardLang(g) : langs[0]
 	}
 
-	function toCart(g, m, lang) {
-		const variant = defaultVariant(g, m.card)
+	function toCart(g, m, lang, variant = defaultVariant(g, m.card)) {
 		cart.add({ game: g, id: m.card.i, lang, variant, binderId: settings.get('lastBinder', null) })
 		ads.recordScan()
 		navigator.vibrate?.(40)
-		renderRecent()
 		toast(t('cart.added', { name: findCard(g, lang, m.card.i)?.n ?? m.card.n }))
 	}
 
@@ -736,7 +784,7 @@ import { nameScore } from './ocr-match.js'
 			const box = $('#proposal')
 			if (!box) return resolve()
 			const g = r.game
-			let i = 0, lang = null, seq = 0, closed = false
+			let i = 0, lang = null, variant = null, seq = 0, closed = false
 			const read = [r.texts?.code, r.texts?.name].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim()
 			const shot = (() => { try { const c = document.createElement('canvas'); c.width = 126; c.height = 176; c.getContext('2d').drawImage(r.picture, 0, 0, 126, 176); return c.toDataURL('image/jpeg', 0.7) } catch { return '' } })()
 			$('#cartbar')?.setAttribute('data-under', '1')
@@ -759,7 +807,9 @@ import { nameScore } from './ocr-match.js'
 				try { await loadCatalog(g, lang) } catch { /* shown with the names read */ }
 				if (closed || my !== seq) return    // closed, or another choice made meanwhile
 				const c = findCard(g, lang, m.card.i) ?? m.card
-				const v = defaultVariant(g, c)
+				const variants = variantsOf(c)
+				if (!variants.includes(variant)) variant = defaultVariant(g, c)
+				const v = variant
 				box.innerHTML = `
 					<h2>${t('scan.found')}</h2>
 					<div class="match">
@@ -769,35 +819,22 @@ import { nameScore } from './ocr-match.js'
 							<span class="price">${priceHtml(priceOf(g, c.i, v))}</span></div>
 					</div>
 					${langs.length > 1 ? `<div class="langpick"><span class="small muted">${t('scan.cardLangIs')}</span><div class="seg" role="group" aria-label="${t('scan.cardLangIs')}">${langs.map((l) => `<button data-lang="${l}" aria-pressed="${l === lang}">${esc(t('lang.name.' + l))}</button>`).join('')}</div></div>` : ''}
+					${variants.length > 1 ? `<div class="langpick"><span class="small muted">${t('card.variant')}</span><div class="seg" role="group" aria-label="${t('card.variant')}">${variants.map((x) => `<button data-var="${esc(x)}" aria-pressed="${x === v}">${esc(variantLabel(g, x))}</button>`).join('')}</div></div>` : ''}
 					${r.results.length > 1 ? `<p class="small muted">${t('scan.other')}</p><div class="seg wrap">${r.results.map((x, j) => j === i ? '' : `<button data-alt="${j}">${esc(x.card.n)} · ${esc(GAMES[g].numberLabel(x.card, G(g).sets[x.card.s]))}</button>`).join('')}</div>` : ''}
 					<p class="ocr-raw">${esc(t('scan.read', { text: read || '—' }))}</p>
 					<div class="actions"><button class="btn" id="pr-skip">${t('scan.skip')}</button><button class="btn primary" id="pr-ok">${t('scan.toCart')}</button></div>`
-				$$('[data-alt]', box).forEach((b) => b.addEventListener('click', () => { i = Number(b.dataset.alt); lang = null; render() }))
+				$$('[data-alt]', box).forEach((b) => b.addEventListener('click', () => { i = Number(b.dataset.alt); lang = null; variant = null; render() }))
+				// Holo, reverse or normal: hard to see on a photo, so asked here
+				$$('[data-var]', box).forEach((b) => b.addEventListener('click', () => { variant = b.dataset.var; render() }))
 				// Wrong language: fix it here, and remember it for the next cards of this game
 				$$('[data-lang]', box).forEach((b) => b.addEventListener('click', () => { lang = b.dataset.lang; setCardLang(lang, g); render() }))
-				q('#pr-ok').onclick = () => { toCart(g, r.results[i], lang); done() }
+				q('#pr-ok').onclick = () => { toCart(g, r.results[i], lang, variant); done() }
 				q('#pr-skip').onclick = done
 				q('#pr-ok').focus({ preventScroll: true })
 			}
 			const done = () => { closed = true; box.hidden = true; box.innerHTML = ''; $('#cartbar')?.removeAttribute('data-under'); resolve() }
 			render()
 		})
-	}
-
-	/** The last cards put in the basket, with a button to take one back out. */
-	async function renderRecent() {
-		const box = $('#recent'); if (!box) return
-		const items = cart.list().slice(0, 5)
-		if (!items.length) { box.innerHTML = ''; return }
-		const rows = []
-		for (const it of items) {
-			try { await loadCatalog(it.game, it.lang) } catch { continue }
-			const c = findCard(it.game, it.lang, it.id)
-			if (c) rows.push(`${row(it.game, c, it.lang, { variant: it.variant })}<li class="qty"><button class="btn small" data-rm="${esc(it.uid)}">${t('cart.remove')}</button></li>`)
-		}
-		if (!$('#recent')) return
-		box.innerHTML = `<h2>${t('cart.recent')}</h2><ul class="rows">${rows.join('')}</ul>`
-		$$('[data-rm]', box).forEach((b) => b.addEventListener('click', () => { cart.remove(b.dataset.rm); renderRecent() }))
 	}
 
 	async function cartValue(items) {
@@ -808,14 +845,21 @@ import { nameScore } from './ocr-match.js'
 		}
 		return v
 	}
+	/** Under the camera: the last card added (with Undo), the basket count and value, the way to the basket. */
 	async function renderCartBar() {
 		const bar = $('#cartbar'); if (!bar) return
 		const items = cart.list()
-		if (!items.length) { bar.hidden = true; return }
+		if (!items.length) { bar.innerHTML = `<span class="muted small">${t('cart.barEmpty')}</span>`; return }
+		const last = items[0]
 		const v = await cartValue(items)
+		let c = null
+		try { await loadCatalog(last.game, last.lang); c = findCard(last.game, last.lang, last.id) } catch { /* no picture */ }
 		if (!$('#cartbar')) return
-		bar.hidden = false
-		bar.innerHTML = `<span>${t('cart.bar', { n: cart.count(), v: fmtEur(v) })}</span><a class="btn primary" href="#/cart">${t('cart.open')}</a>`
+		bar.innerHTML = `${c ? img(last.game, c, last.lang) : ''}
+			<span class="cb-text"><b>${esc(cart.count() === 1 ? t('cart.barCount1') : t('cart.barCount', { n: nf(cart.count()) }))}</b><span class="small muted">${fmtEur(v)}</span></span>
+			<button class="btn small" id="undo">${t('cart.undo')}</button>
+			<a class="btn primary small" href="#/cart">${t('cart.open')}</a>`
+		$('#undo').onclick = () => { cart.remove(last.uid); toast(t('cart.undone', { name: c?.n ?? '' })) }
 	}
 
 	// ---------- basket ----------
@@ -824,6 +868,12 @@ import { nameScore } from './ocr-match.js'
 		const langs = s ? GAMES[it.game].setLangs(s) : [it.lang]
 		if (langs.length < 2) return `<span class="flag">${langChip(it.lang)}</span>`
 		return `<select class="chipsel" data-lang="${esc(it.uid)}" aria-label="${t('scan.cardLangIs')}">${langs.map((l) => `<option value="${l}" ${l === it.lang ? 'selected' : ''}>${langChip(l)}</option>`).join('')}</select>`
+	}
+	/** Version of a basket line (normal, holo, reverse…): a small picker when the card has several. */
+	function varCtl(it, c) {
+		const vs = variantsOf(c)
+		if (vs.length < 2) return ''
+		return `<select class="chipsel" data-var="${esc(it.uid)}" aria-label="${t('card.variant')}">${vs.map((v) => `<option value="${esc(v)}" ${v === it.variant ? 'selected' : ''}>${esc(variantLabel(it.game, v))}</option>`).join('')}</select>`
 	}
 	async function viewCart() {
 		const binders = await store.ensureDefault(t('binders.default'))
@@ -854,7 +904,7 @@ import { nameScore } from './ocr-match.js'
 					${c ? `<a href="#/card/${it.game}/${it.lang}/${encodeURIComponent(it.id)}">${img(it.game, c, it.lang)}</a>` : '<span class="thumb"></span>'}
 					<div class="main">
 						<b>${esc(c?.n ?? it.id)}</b>
-						<span class="sub">${langCtl(it, s)} ${esc(GAMES[it.game].name)}${s ? ' · ' + esc(setName(s, it.lang)) + ' · ' + esc(GAMES[it.game].numberLabel(c, s)) : ''}</span>
+						<span class="sub">${langCtl(it, s)} ${c ? varCtl(it, c) : ''} ${esc(GAMES[it.game].name)}${s ? ' · ' + esc(setName(s, it.lang)) + ' · ' + esc(GAMES[it.game].numberLabel(c, s)) : ''}</span>
 						<span class="price">${priceHtml(p, it.qty ?? 1)}</span>
 						<label class="small inline-label">${t('cart.into')} <select data-b="${esc(it.uid)}">${options(it.binderId)}</select></label>
 					</div>
@@ -868,6 +918,7 @@ import { nameScore } from './ocr-match.js'
 			<div class="actions"><a class="btn" href="#/scan">${t('cart.continue')}</a><button class="btn danger" id="clear">${t('cart.clear')}</button></div>`
 		const pick = async (value) => (value === '__new' ? (await newBinderSheet())?.id ?? null : value || null)
 		// The language can still be fixed here (scanned in auto mode, language not printed on the card)
+		$$('select[data-var]').forEach((sel) => sel.addEventListener('change', () => { cart.update(sel.dataset.var, { variant: sel.value }); viewCart() }))
 		$$('[data-lang]').forEach((sel) => sel.addEventListener('change', async () => {
 			const it = cart.list().find((x) => x.uid === sel.dataset.lang)
 			cart.update(sel.dataset.lang, { lang: sel.value })
@@ -903,6 +954,7 @@ import { nameScore } from './ocr-match.js'
 
 	// ---------- profile (account, collection value, then the settings) ----------
 	async function viewProfile() {
+		await ensureShowcase()
 		const binders = await store.binders()
 		const items = binders.flatMap((b) => b.items)
 		for (const g of new Set(items.map((i) => i.game))) await loadGame(g).catch(() => {})
@@ -924,7 +976,7 @@ import { nameScore } from './ocr-match.js'
 				<div><dt>${t('profile.binders')}</dt><dd>${nf(binders.length)}</dd></div>
 			</dl>
 			${perGameStats.length ? `<h2>${t('profile.byGame')}</h2><ul class="rows">${perGameStats.map(({ g, st: s }) => `<li><a class="row plain" href="#/binders">
-				<span class="badge ${BADGE[g]}" aria-hidden="true">${GAMES[g].short}</span>
+				${gameBadge(g)}
 				<span class="main"><b>${esc(GAMES[g].name)}</b><span class="sub">${t('profile.count', { n: nf(s.count) })}</span></span>
 				<span class="price">${fmtEur(s.value)}<small class="${s.change >= 0 ? 'up' : 'down'}">${t('binders.change', { v: signedEur(s.change) })}</small></span></a></li>`).join('')}</ul>` : ''}
 			<h2 class="section-title">${t('profile.settings')}</h2>
