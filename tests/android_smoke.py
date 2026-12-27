@@ -149,7 +149,9 @@ def main():
 def check_backup(cdp):
 	print(cdp.js("window.__app.store.create('Classeur sauvegardé').then(() => 'binder created')"))
 	cdp.ws.close()
-	adb('shell', 'am', 'force-stop', PKG)
+	# To the background, as a user would (a force-stopped app is skipped by the backup)
+	adb('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+	time.sleep(3)
 	print(adb('shell', 'bmgr', 'enable', 'true', check=False).strip())
 	print(adb('shell', 'bmgr', 'transport', 'com.android.localtransport/.LocalTransport', check=False).strip())
 	out = adb('shell', 'bmgr', 'backupnow', PKG, check=False)
