@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Smoke test of the Android app in an emulator (run by .github/workflows/android-smoke.yml).
+
+Installs the debug APK, opens it, answers the camera permission prompt like a user would, and checks
+through the WebView's DevTools socket that the scanner gets a live picture. Prints small screenshots
+(JPEG, base64) between ===SHOT name=== and ===END=== so they can be read from the job log.
+
+    python3 tests/android_smoke.py path/to/app-debug.apk
+"""
+import base64, io, json, re, subprocess, sys, time, urllib.request
+
+import websocket  # websocket-client
+from PIL import Image
+
+PKG = 'fr.thomascailly.classeurtcg'
+APK = sys.argv[1]
+
+
+def adb(*args, binary=False, check=True):
+	r = subprocess.run(['adb', *args], capture_output=True, check=False)
+	if check and r.returncode:
+		raise RuntimeError(f'adb {" ".join(args)}: {r.stderr.decode(errors="replace")}')
+	return r.stdout if binary else r.stdout.decode(errors='replace')
+
+
+def shot(name):
+	png = adb('exec-out', 'screencap', '-p', binary=True)
+	im = Image.open(io.BytesIO(png)).convert('RGB')
+	im.save(f'/tmp/shot-{name}.png')
+	small = im.resize((360, round(im.height * 360 / im.width)))
+	buf = io.BytesIO()
+	small.save(buf, 'JPEG', quality=72)
+	print(f'===SHOT {name}===\n{base64.b64encode(buf.getvalue()).decode()}\n===END===', flush=True)
+
+
+def tap_permission():
+	"""Taps 'While using the app' / 'Allow' if the system permission dialog is showing."""
+	adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml', check=False)
+	xml = adb('shell', 'cat', '/sdcard/ui.xml', check=False)
+	for rid in ('permission_allow_foreground_only_button', 'permission_allow_one_time_button', 'permission_allow_button'):
+		m = re.search(r'resource-id="[^"]*' + rid + r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+		if m:
+			x1, y1, x2, y2 = map(int, m.groups())
+			adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+			return rid
+	return None
+
+
+class Cdp:
+	def __init__(self, url):
+		self.ws = websocket.create_connection(url, timeout=30, suppress_origin=True)
+		self.n = 0
+		self.events = []
+
+	def call(self, method, **params):
+		self.n += 1
+		me = self.n
+		self.ws.send(json.dumps({'id': me, 'method': method, 'params': params}))
+		while True:
+			msg = json.loads(self.ws.recv())
+			if msg.get('id') == me:
+				if 'error' in msg:
+					raise RuntimeError(f'{method}: {msg["error"]}')
+				return msg.get('result', {})
+			self.events.append(msg)
+
+	def js(self, expr):
+		r = self.call('Runtime.evaluate', expression=expr, returnByValue=True, awaitPromise=True)
+		if 'exceptionDetails' in r:
+			return {'error': r['exceptionDetails'].get('exception', {}).get('description') or r['exceptionDetails'].get('text')}
+		return r.get('result', {}).get('value')
+
+	def logs(self):
+		out = []
+		for e in self.events:
+			p = e.get('params', {})
+			if e.get('method') == 'Runtime.consoleAPICalled':
+				out.append(f"console.{p.get('type')}: " + ' '.join(str(a.get('value', a.get('description', ''))) for a in p.get('args', [])))
+			elif e.get('method') == 'Runtime.exceptionThrown':
+				d = p.get('exceptionDetails', {})
+				out.append('exception: ' + (d.get('exception', {}).get('description') or d.get('text', '')))
+			elif e.get('method') == 'Log.entryAdded':
+				en = p.get('entry', {})
+				out.append(f"log.{en.get('level')}: {en.get('text')} {en.get('url', '')}")
+		return out
+
+
+def connect():
+	for _ in range(90):
+		pid = adb('shell', 'pidof', PKG, check=False).strip()
+		socks = adb('shell', 'cat', '/proc/net/unix', check=False)
+		name = next((s for s in re.findall(r'@(webview_devtools_remote_\d+)', socks) if pid and s.endswith('_' + pid)), None)
+		if name:
+			adb('forward', 'tcp:9222', 'localabstract:' + name)
+			try:
+				pages = json.load(urllib.request.urlopen('http://127.0.0.1:9222/json/list', timeout=5))
+				page = next((p for p in pages if p.get('type') == 'page' and p.get('url', '').startswith('https://localhost')), None)
+				if page:
+					return Cdp(page['webSocketDebuggerUrl'])
+			except Exception as e:  # noqa: BLE001 - the socket appears before the page is ready
+				print('waiting for the page:', e)
+		time.sleep(2)
+	raise RuntimeError('WebView DevTools socket not found')
+
+
+def main():
+	print(adb('install', '-r', *(['-g'] if '--grant' in sys.argv else []), APK))
+	adb('logcat', '-c', check=False)
+	adb('shell', 'monkey', '-p', PKG, '-c', 'android.intent.category.LAUNCHER', '1')
+	cdp = connect()
+	cdp.call('Runtime.enable')
+	cdp.call('Log.enable')
+	time.sleep(6)
+	shot('1-welcome')
+	print('welcome:', cdp.js("document.querySelector('#welcome')?.innerText?.slice(0, 300)"))
+	# Get past the first-launch screen the way the app stores it
+	cdp.js("localStorage.setItem('ct.uiLang', '\"fr\"'); localStorage.setItem('ct.profileName', '\"Testeur\"'); location.hash = '#/'; location.reload(); 1")
+	time.sleep(10)
+	shot('2-home')
+	print('home:', cdp.js("document.querySelector('main')?.innerText?.slice(0, 400)"))
+	cdp.js("location.hash = '#/scan'; 1")
+	result = {}
+	tapped = []
+	for i in range(45):
+		time.sleep(2)
+		rid = tap_permission()
+		if rid:
+			tapped.append(rid)
+			print('permission prompt answered:', rid)
+		result = cdp.js("""(() => { const v = document.querySelector('#cam video'); const st = document.querySelector('#st');
+			return { status: st?.textContent, k: st?.dataset.k, w: v?.videoWidth ?? 0, h: v?.videoHeight ?? 0, ready: v?.readyState ?? -1, hash: location.hash } })()""")
+		print(f't={2 * (i + 1)}s', result, flush=True)
+		if isinstance(result, dict) and result.get('w', 0) > 0 and i >= 5:
+			break
+	shot('3-scanner')
+	print('page logs:')
+	for line in cdp.logs()[-60:]:
+		print('  ', line[:400])
+	print('logcat:')
+	print(adb('logcat', '-d', '-t', '400', check=False)[-12000:])
+	ok = isinstance(result, dict) and result.get('w', 0) > 0
+	print('RESULT', 'camera OK' if ok else 'camera FAILED', json.dumps(result), 'permission:', tapped)
+	sys.exit(0 if ok else 1)
+
+
+if __name__ == '__main__':
+	main()
