@@ -418,7 +418,8 @@ const HINTS = [
  * Scores each game from the text read at the bottom of the card and under the artwork.
  * codeSets: set codes of Pokémon and Magic (upper case), to tell the two apart.
  */
-export function guessGame(texts, codeSets = {}, sticky = null) {
+export function guessGame(texts, codeSets, sticky = null) {
+	codeSets ??= {}
 	const bottom = String(texts.bottom ?? '').toUpperCase(), mid = String(texts.mid ?? '').toUpperCase()
 	const score = { pokemon: 0, mtg: 0, yugioh: 0, onepiece: 0 }
 	if (parseOpText(bottom).key) score.onepiece += 3

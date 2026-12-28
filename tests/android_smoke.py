@@ -33,10 +33,37 @@ def shot(name):
 	print(f'===SHOT {name}===\n{base64.b64encode(buf.getvalue()).decode()}\n===END===', flush=True)
 
 
+def screen_xml():
+	adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml', check=False)
+	return adb('shell', 'cat', '/sdcard/ui.xml', check=False)
+
+
+def tap_bounds(m):
+	x1, y1, x2, y2 = map(int, m.groups())
+	adb('shell', 'input', 'tap', str((x1 + x2) // 2), str((y1 + y2) // 2))
+
+
+def dismiss_anr():
+	"""The emulator sometimes shows "Pixel Launcher isn't responding": answer Wait so it gets out of the way."""
+	xml = screen_xml()
+	m = re.search(r'resource-id="android:id/aerr_wait"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml) \
+		or re.search(r'text="(?:Wait|Attendre)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+	if m:
+		tap_bounds(m)
+		print('system "not responding" dialog dismissed')
+		time.sleep(1)
+		return True
+	return False
+
+
 def tap_permission():
 	"""Taps 'While using the app' / 'Allow' if the system permission dialog is showing."""
-	adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml', check=False)
-	xml = adb('shell', 'cat', '/sdcard/ui.xml', check=False)
+	dismiss_anr()
+	xml = screen_xml()
+	m = re.search(r'text="(?:While using the app|Pendant l\'utilisation de l\'appli)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+	if m:
+		tap_bounds(m)
+		return 'text'
 	for rid in ('permission_allow_foreground_only_button', 'permission_allow_one_time_button', 'permission_allow_button'):
 		m = re.search(r'resource-id="[^"]*' + rid + r'"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
 		if m:
@@ -152,6 +179,7 @@ def main():
 
 def check_back_button(cdp):
 	"""The phone's Back closes the open sheet first, then leaves the scanner."""
+	dismiss_anr()
 	cdp.js("document.querySelector('#find').click(); 1")
 	time.sleep(1.5)
 	opened = cdp.js("!document.querySelector('#sheet').hidden")

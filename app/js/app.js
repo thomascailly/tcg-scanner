@@ -144,6 +144,13 @@ import { nameScore } from './ocr-match.js'
 		overlays.pop()?.({ fromBack: true })
 	})
 	window.addEventListener('hashchange', () => { overlays.length = 0 })
+	// In the APK, the App plugin hands the phone's Back to the page: one step back in the history
+	// (which closes a sheet or the proposal first), and at the first page the app goes to the background
+	const capApp = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.App : null
+	capApp?.addListener('backButton', ({ canGoBack }) => {
+		if (canGoBack) history.back()
+		else (capApp.minimizeApp ?? capApp.exitApp).call(capApp)
+	})
 
 	// The sheet open now: its close function (also run by Back) and what to do once it is closed
 	let sheet = null
@@ -606,7 +613,8 @@ import { nameScore } from './ocr-match.js'
 	async function viewScan() {
 		const mode = settings.get('scanMode', 'check')
 		const pick = ['auto', ...GAME_IDS].includes(settings.get('scanPick', 'auto')) ? settings.get('scanPick', 'auto') : 'auto'
-		await ensureShowcase()
+		// The camera must not wait for the network: the game buttons get their artwork when it arrives
+		if (!state.showcase) ensureShowcase().then(() => $$('.gamepick [data-sg]').forEach((b) => { if (GAME_IDS.includes(b.dataset.sg)) b.innerHTML = gameBadge(b.dataset.sg) })).catch(() => {})
 		// Everything on one screen: mode, picture with its buttons and the game choice, then the basket bar
 		view.innerHTML = `
 			<div class="scanpage">
