@@ -526,21 +526,45 @@ import { nameScore } from './ocr-match.js'
 		return { value, change: value - prev, count, priced }
 	}
 
+	/** The binder's most valuable cards (unit price, one per entry), for the preview on the binders page. */
+	function topItems(items, n = 4) {
+		return items.map((it) => ({ it, p: priceOf(it.game, it.id, it.variant).value }))
+			.sort((a, b) => (b.p ?? -1) - (a.p ?? -1) || b.it.addedAt - a.it.addedAt).slice(0, n)
+	}
+
 	async function viewBinders() {
 		const binders = await store.ensureDefault(t('binders.default'))
 		const stats = await Promise.all(binders.map((b) => statsOf(b.items)))
 		const total = stats.reduce((a, s) => a + s.value, 0)
+		const tops = binders.map((b) => topItems(b.items))
+		const slots = (n) => '<span class="peek"><span class="slot wait"></span></span>'.repeat(n)
 		view.innerHTML = `
 			<h1>${t('binders.title')}</h1>
 			<dl class="kpis"><div><dt>${t('binders.total')}</dt><dd>${fmtEur(total)}</dd></div><div><dt>${t('binders.cards')}</dt><dd>${stats.reduce((a, s) => a + s.count, 0)}</dd></div><div><dt>${t('binders.count')}</dt><dd>${binders.length}</dd></div></dl>
-			<ul class="rows">${binders.map((b, i) => `<li><a class="row plain" href="#/binder/${encodeURIComponent(b.id)}">
-				<span class="main"><b>${esc(b.name)}</b><span class="sub">${stats[i].count} · ${t('binders.cards').toLowerCase()}${stats[i].priced < stats[i].count ? ' · ' + t('binders.noPrice', { n: stats[i].count - stats[i].priced }) : ''}</span></span>
-				<span class="price">${fmtEur(stats[i].value)}<small class="${stats[i].change >= 0 ? 'up' : 'down'}">${t('binders.change', { v: signedEur(stats[i].change) })}</small></span></a></li>`).join('')}</ul>
+			<ul class="rows binders">${binders.map((b, i) => `<li><a class="bcard" href="#/binder/${encodeURIComponent(b.id)}">
+				<span class="bhead">
+					<span class="main"><b>${esc(b.name)}</b><span class="sub">${stats[i].count} · ${t('binders.cards').toLowerCase()}${stats[i].priced < stats[i].count ? ' · ' + t('binders.noPrice', { n: stats[i].count - stats[i].priced }) : ''}</span></span>
+					<span class="price">${fmtEur(stats[i].value)}<small class="${stats[i].change >= 0 ? 'up' : 'down'}">${t('binders.change', { v: signedEur(stats[i].change) })}</small></span>
+				</span>
+				${tops[i].length ? `<span class="bpeek" data-peek="${i}" aria-hidden="true">${slots(4)}</span><span class="sr" data-peek-sr="${i}"></span>` : `<span class="bempty">${t('binders.emptyPeek')}</span>`}
+			</a></li>`).join('')}</ul>
 			<form id="nb" class="inline"><input id="nb-name" type="text" placeholder="${t('binders.newPlaceholder')}" aria-label="${t('binders.new')}"><button class="btn primary">${t('binders.create')}</button></form>`
 		$('#nb').addEventListener('submit', async (e) => {
 			e.preventDefault()
 			const name = $('#nb-name').value.trim(); if (!name) return
 			const b = await store.create(name); location.hash = `#/binder/${encodeURIComponent(b.id)}`
+		})
+		// The pictures need the card lists of their game and language: the page shows first, the previews follow
+		const lists = new Set(tops.flat().map((r) => r.it.game + '|' + r.it.lang))
+		await Promise.all([...lists].map((k) => { const [g, l] = k.split('|'); return loadCatalog(g, l).catch(() => {}) }))
+		tops.forEach((top, i) => {
+			const box = view.querySelector(`[data-peek="${i}"]`)
+			if (!box) return
+			const shown = top.map((r) => ({ ...r, card: findCard(r.it.game, r.it.lang, r.it.id) })).filter((r) => r.card)
+			box.innerHTML = shown.map(({ it, card, p }) => `<span class="peek">${pic(it.game, card, it.lang, it.variant)}<small>${p != null ? fmtEur(p) : '—'}${it.qty > 1 ? ` ×${it.qty}` : ''}</small></span>`).join('')
+				+ '<span class="peek"><span class="slot"></span></span>'.repeat(4 - shown.length)
+			const sr = view.querySelector(`[data-peek-sr="${i}"]`)
+			if (sr) sr.textContent = t('binders.topSr', { names: shown.map((r) => r.card.n).join(', ') })
 		})
 	}
 

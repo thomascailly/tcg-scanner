@@ -230,6 +230,11 @@ try:
         page.wait_for_selector('.kpis', timeout=10000)
         check('binders hold the 2 cards', '2' in page.locator('.kpis div').nth(1).inner_text() and 'Classeur scan' in page.locator('.rows').inner_text(), page.locator('.kpis').inner_text())
         check('basket emptied', cart_count(page) == 0 and page.locator('#cart-dot').is_hidden())
+        page.wait_for_function("[...document.querySelectorAll('.bcard')].some((c) => c.textContent.includes('Classeur scan') && c.querySelectorAll('.peek img').length === 2)", timeout=20000)
+        prices = page.evaluate("""[...[...document.querySelectorAll('.bcard')].find((c) => c.textContent.includes('Classeur scan'))
+            .querySelectorAll('.peek small')].map((s) => parseFloat(s.textContent.replace(/[^0-9,]/g, '').replace(',', '.')))""")
+        check('binders page: preview of the most valuable cards, highest first', len(prices) == 2 and prices[0] >= prices[1], prices)
+        page.screenshot(path=f'{SHOTS}/6b-binders.png', full_page=True)
 
         # Profile: account name and total value, then English
         page.goto(URL + '#/profile')
