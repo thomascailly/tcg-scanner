@@ -145,11 +145,19 @@ import { nameScore } from './ocr-match.js'
 	})
 	window.addEventListener('hashchange', () => { overlays.length = 0 })
 	// In the APK, the App plugin hands the phone's Back to the page: one step back in the history
-	// (which closes a sheet or the proposal first), and at the first page the app goes to the background
+	// (which closes a sheet or the proposal first), and at the first page the app goes to the background.
+	// The WebView's own canGoBack is not used: it skips the steps added without a tap (a page opened by
+	// the app itself), so it can send the app away while a sheet is still open.
 	const capApp = window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.App : null
-	capApp?.addListener('backButton', ({ canGoBack }) => {
-		if (canGoBack) history.back()
-		else (capApp.minimizeApp ?? capApp.exitApp).call(capApp)
+	capApp?.addListener('backButton', () => {
+		let moved = false
+		const mark = () => { moved = true }
+		window.addEventListener('popstate', mark, { once: true })
+		history.back()
+		setTimeout(() => {
+			window.removeEventListener('popstate', mark)
+			if (!moved) (capApp.minimizeApp ?? capApp.exitApp).call(capApp)
+		}, 350)
 	})
 
 	// The sheet open now: its close function (also run by Back) and what to do once it is closed
