@@ -54,6 +54,13 @@ import { nameScore } from './ocr-match.js'
 		const [first, ...rest] = urls.length ? urls : [ph]
 		return `<img class="${cls}" loading="lazy" alt="" src="${esc(first)}" data-fb="${esc(rest.join('|'))}" data-ph="${esc(ph)}">`
 	}
+	/** Holo, reverse and foil versions: an iridescent sheen over the picture, so the version shows at a glance. */
+	const isFoil = (v) => /holo|reverse|foil|etched/i.test(v ?? '')
+	function pic(g, card, lang, variant, { size = 'low', cls = 'thumb', shine = false } = {}) {
+		const tag = img(g, card, lang, size, cls)
+		if (!isFoil(variant)) return tag
+		return `<span class="foil${/reverse/i.test(variant) ? ' rev' : ''}${shine ? ' shine' : ''}${cls === 'card-img' ? ' big' : ''}" data-foil="${esc(variant)}">${tag}</span>`
+	}
 	document.addEventListener('error', (e) => {
 		const el = e.target
 		if (!(el instanceof HTMLImageElement) || !el.dataset.ph) return
@@ -88,7 +95,7 @@ import { nameScore } from './ocr-match.js'
 		const v = variant ?? defaultVariant(g, card)
 		const p = priceOf(g, card.i, v)
 		return `<li><a class="row" href="${href ?? `#/card/${g}/${lang}/${encodeURIComponent(card.i)}`}">
-			${img(g, card, lang)}
+			${pic(g, card, lang, v)}
 			<span class="main"><b>${esc(card.n)}</b>
 				<span class="sub"><span class="flag">${langChip(lang)}</span> ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(card, s))}${variant ? ' · ' + esc(variantLabel(g, variant)) : ''}</span>${extra}</span>
 			<span class="price">${qty > 1 ? `<small>×${qty}</small>` : ''}${priceHtml(p, qty ?? 1)}${riskBadge(g, card.i, v)}</span>
@@ -112,15 +119,56 @@ import { nameScore } from './ocr-match.js'
 	}
 	cart.onChange(renderCartBadge)
 
-	function openSheet(html, bind) {
+	// ---------- Back button (Android) ----------
+	// What opens over a page (a sheet, the scanner's proposal) adds a step to the history, so the
+	// phone's Back closes it instead of leaving the page. Closed from a button, the step is taken back.
+	const overlays = []
+	let ownBacks = 0, pendingSteps = 0
+	function pushOverlay(close) {
+		overlays.push(close)
+		// A step being taken back is still on its way: add the new one after it, or it would be the one undone
+		if (ownBacks) pendingSteps++; else history.pushState({ overlay: overlays.length }, '')
+	}
+	function dropOverlay(close, { viaLink = false } = {}) {
+		const i = overlays.lastIndexOf(close)
+		if (i < 0) return
+		overlays.splice(i, 1)
+		if (!viaLink) { ownBacks++; history.back() }   // a link leaves the page anyway: keep its step
+	}
+	window.addEventListener('popstate', () => {
+		if (ownBacks) {
+			ownBacks--
+			if (!ownBacks) for (; pendingSteps; pendingSteps--) history.pushState({ overlay: overlays.length }, '')
+			return
+		}
+		overlays.pop()?.({ fromBack: true })
+	})
+	window.addEventListener('hashchange', () => { overlays.length = 0 })
+
+	// The sheet open now: its close function (also run by Back) and what to do once it is closed
+	let sheet = null
+	function openSheet(html, bind, { onClose } = {}) {
 		const sh = $('#sheet')
+		const before = sheet
 		sh.innerHTML = `<div role="dialog" aria-modal="true">${html}</div>`
 		sh.hidden = false
 		sh.onclick = (e) => { if (e.target === sh) closeSheet() }
+		const close = () => { if (sheet?.close === close) { sheet = null; hideSheet() } onClose?.() }
+		sheet = { close }
+		if (before) {
+			// One sheet replacing another keeps the same history step
+			const i = overlays.lastIndexOf(before.close)
+			if (i >= 0) overlays[i] = close; else pushOverlay(close)
+			before.close()
+		} else pushOverlay(close)
 		bind?.(sh)
 		sh.querySelector('button, select, input')?.focus()
 	}
-	function closeSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = '' }
+	function hideSheet() { const sh = $('#sheet'); sh.hidden = true; sh.innerHTML = '' }
+	function closeSheet() {
+		const c = sheet?.close
+		if (c) { dropOverlay(c); c() } else hideSheet()
+	}
 
 	/** Small sheet asking for a new binder name; resolves with the binder, or null. */
 	function newBinderSheet() {
@@ -130,8 +178,8 @@ import { nameScore } from './ocr-match.js'
 				<div class="actions"><button class="btn" id="nb-x">${t('add.cancel')}</button><button class="btn primary" id="nb-ok">${t('binders.create')}</button></div>`, () => {
 				$('#nb-n').focus()
 				$('#nb-x').onclick = () => { closeSheet(); resolve(null) }
-				$('#nb-ok').onclick = async () => { const b = await store.create($('#nb-n').value.trim() || t('binders.new')); closeSheet(); resolve(b) }
-			})
+				$('#nb-ok').onclick = async () => { const b = await store.create($('#nb-n').value.trim() || t('binders.new')); resolve(b); closeSheet() }
+			}, { onClose: () => resolve(null) })
 		})
 	}
 
@@ -343,7 +391,7 @@ import { nameScore } from './ocr-match.js'
 		view.innerHTML = `
 			<p class="crumb"><a href="#/set/${g}/${encodeURIComponent(s.id)}">‹ ${esc(setName(s, lang))}</a></p>
 			<div class="card-head">
-				${img(g, card, lang, 'high', 'card-img')}
+				<div id="cardpic">${pic(g, card, lang, variant, { size: 'high', cls: 'card-img', shine: true })}</div>
 				<div>
 					<p class="muted small"><span class="flag">${langChip(lang)}</span> ${esc(GAMES[g].name)} · ${esc(setName(s, lang))}</p>
 					<h1>${esc(card.n)}</h1>
@@ -400,7 +448,10 @@ import { nameScore } from './ocr-match.js'
 			drawChart($('#chart'), vis, { empty: t('card.chart.empty'), fmt: (x) => (useEur ? fmtEur(x) : fmtUsd(x)).replace(/\s/g, '\u202f') })
 			$('#chart-note').textContent = series.length ? `${t(useEur ? 'card.chart.eur' : 'card.chart.usd')} · ${t('card.chart.points', { n: vis.length })}` : t('card.chart.none')
 		}
-		$$('[data-v]').forEach((b) => b.addEventListener('click', () => { variant = b.dataset.v; renderPrice(); renderChart() }))
+		$$('[data-v]').forEach((b) => b.addEventListener('click', () => {
+			variant = b.dataset.v; renderPrice(); renderChart()
+			$('#cardpic').innerHTML = pic(g, card, lang, variant, { size: 'high', cls: 'card-img', shine: true })
+		}))
 		$$('[data-r]').forEach((b) => b.addEventListener('click', () => { range = Number(b.dataset.r); $$('[data-r]').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); renderChart() }))
 		$('#add').addEventListener('click', () => addSheet(g, card, lang, variant))
 		renderPrice()
@@ -690,7 +741,7 @@ import { nameScore } from './ocr-match.js'
 		scanner.pause()
 		let g = GAME_IDS.includes(settings.get('scanPick', 'auto')) ? settings.get('scanPick') : state.scanGame
 		let tm = null, found = []
-		const close = () => { clearTimeout(tm); closeSheet(); if (!wasPaused) scanner.resume() }
+		const close = () => closeSheet()
 		openSheet(`<h2>${t('scan.search')}</h2>
 			<div class="pills" role="group" aria-label="${t('scan.game')}">${GAME_IDS.map((x) => `<button data-ssg="${x}" aria-pressed="${x === g}">${esc(GAMES[x].name)}</button>`).join('')}</div>
 			<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg><input id="sq" type="search" enterkeyhint="search" autocomplete="off" placeholder="${esc(t('scan.searchPh'))}" aria-label="${esc(t('scan.search'))}"></label>
@@ -710,7 +761,7 @@ import { nameScore } from './ocr-match.js'
 				info.textContent = found.length ? t('scan.searchHint') : t('search.none')
 				list.innerHTML = found.map((c, i) => {
 					const s = G(g).sets[c.s], v = defaultVariant(g, c)
-					return `<li><button class="row pick" data-pick="${i}">${img(g, c, lang)}
+					return `<li><button class="row pick" data-pick="${i}">${pic(g, c, lang, v)}
 						<span class="main"><b>${esc(c.n)}</b><span class="sub">${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(c, s))}</span></span>
 						<span class="price">${priceHtml(priceOf(g, c.i, v))}</span></button></li>`
 				}).join('')
@@ -729,7 +780,7 @@ import { nameScore } from './ocr-match.js'
 			}))
 			$('#sx').onclick = close
 			setTimeout(() => q.focus(), 50)
-		})
+		}, { onClose: () => { clearTimeout(tm); if (!wasPaused) scanner.resume() } })
 	}
 
 	/**
@@ -857,7 +908,7 @@ import { nameScore } from './ocr-match.js'
 					box.innerHTML = `<h2>${t('scan.notFound')}</h2><p class="ocr-raw">${esc(t('scan.read', { text: read || '—' }))}</p>
 						<div class="actions"><a class="btn" href="#/g/${state.scanGame}" id="pr-search">${t('scan.searchInstead')}</a><button class="btn primary" id="pr-skip">${t('scan.skip')}</button></div>`
 					q('#pr-skip').onclick = done
-					q('#pr-search').onclick = () => { state.query = r.texts?.name?.trim() ?? ''; done() }
+					q('#pr-search').onclick = () => { state.query = r.texts?.name?.trim() ?? ''; done({ viaLink: true }) }
 					return
 				}
 				const s = G(g).sets[m.card.s]
@@ -874,7 +925,7 @@ import { nameScore } from './ocr-match.js'
 					<h2>${t('scan.found')}</h2>
 					<div class="match">
 						${shot ? `<img class="thumb" src="${shot}" alt="${esc(t('scan.yourCard'))}">` : ''}
-						${img(g, c, lang, 'low')}
+						${pic(g, c, lang, v, { cls: 'thumb', shine: true })}
 						<div><b>${esc(c.n)}</b><span class="sub">${esc(GAMES[g].name)} · ${esc(setName(s, lang))} · ${esc(GAMES[g].numberLabel(c, s))}</span>
 							<span class="price">${priceHtml(priceOf(g, c.i, v))}</span></div>
 					</div>
@@ -892,7 +943,10 @@ import { nameScore } from './ocr-match.js'
 				q('#pr-skip').onclick = done
 				q('#pr-ok').focus({ preventScroll: true })
 			}
-			const done = () => { closed = true; box.hidden = true; box.innerHTML = ''; $('#cartbar')?.removeAttribute('data-under'); resolve() }
+			const finish = () => { if (closed) return; closed = true; box.hidden = true; box.innerHTML = ''; $('#cartbar')?.removeAttribute('data-under'); resolve() }
+			const onBack = () => finish()          // Back = Skip
+			pushOverlay(onBack)
+			const done = ({ viaLink = false } = {}) => { dropOverlay(onBack, { viaLink }); finish() }
 			render()
 		})
 	}
@@ -915,7 +969,7 @@ import { nameScore } from './ocr-match.js'
 		let c = null
 		try { await loadCatalog(last.game, last.lang); c = findCard(last.game, last.lang, last.id) } catch { /* no picture */ }
 		if (!$('#cartbar')) return
-		bar.innerHTML = `${c ? img(last.game, c, last.lang) : ''}
+		bar.innerHTML = `${c ? pic(last.game, c, last.lang, last.variant) : ''}
 			<span class="cb-text"><b>${esc(cart.count() === 1 ? t('cart.barCount1') : t('cart.barCount', { n: nf(cart.count()) }))}</b><span class="small muted">${fmtEur(v)}</span></span>
 			<button class="btn small" id="undo">${t('cart.undo')}</button>
 			<a class="btn primary small" href="#/cart">${t('cart.open')}</a>`
@@ -961,7 +1015,7 @@ import { nameScore } from './ocr-match.js'
 				const s = c ? G(it.game).sets[c.s] : null
 				const p = c ? priceOf(it.game, it.id, it.variant) : { value: null }
 				return `<li class="cartline">
-					${c ? `<a href="#/card/${it.game}/${it.lang}/${encodeURIComponent(it.id)}">${img(it.game, c, it.lang)}</a>` : '<span class="thumb"></span>'}
+					${c ? `<a href="#/card/${it.game}/${it.lang}/${encodeURIComponent(it.id)}">${pic(it.game, c, it.lang, it.variant)}</a>` : '<span class="thumb"></span>'}
 					<div class="main">
 						<b>${esc(c?.n ?? it.id)}</b>
 						<span class="sub">${langCtl(it, s)} ${c ? varCtl(it, c) : ''} ${esc(GAMES[it.game].name)}${s ? ' · ' + esc(setName(s, it.lang)) + ' · ' + esc(GAMES[it.game].numberLabel(c, s)) : ''}</span>

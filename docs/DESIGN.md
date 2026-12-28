@@ -30,6 +30,17 @@ Règles :
 - **Contraste du texte d'au moins 4,5:1** (vérifié pour chaque paire du tableau, le plus faible est 4,6:1 ; texte blanc sur le bleu plein : 5,2:1).
 - Les teintes sont réparties sur le cercle (rouge 0°, orange 30°, jaune 48°, vert 142°, turquoise 168°, bleu 226°, violet 262°) pour qu'aucune ne se confonde avec sa voisine.
 
+## Dégradés
+
+Un dégradé doit représenter une matière ou une lumière, jamais servir de décor :
+
+- **Cartes holo, reverse et foil** : un reflet irisé sur la vignette (fixe dans les listes, qui balaie lentement sur la fiche de la carte et dans la proposition du scanner). La version de la carte se voit d'un coup d'œil. Le reflet reverse est plus léger et strié, comme le cadre brillant de ces cartes.
+- **Tuiles des jeux** : la couleur du jeu, un peu plus claire en haut et un peu plus sombre en bas, comme éclairée par le dessus.
+- **Logo** : le booster en aluminium bleu.
+- Jamais sur un bouton, un texte ou un fond de liste ; jamais deux dégradés décoratifs sur un même écran.
+- Interpolation en oklch (`linear-gradient(… in oklch, …)`) pour éviter le gris au milieu, avec une couleur pleine en repli pour les vieux navigateurs. Dégradés courts et peu contrastés, pour éviter les marches sur écran sombre.
+- Une animation ne déplace que `transform` (fluide, peu coûteuse en batterie) et s'arrête si le téléphone demande moins de mouvement.
+
 ## Typographie
 
 Archivo (variable, licence OFL, dans `app/fonts/`), une seule famille :

@@ -276,8 +276,9 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 .gametiles { list-style: none; margin: 6px 0 4px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px }
 .gametile { --gc: var(--s2); display: flex; flex-direction: column; height: 100%; border-radius: var(--r-m); overflow: hidden; background: var(--s1); border: 1px solid var(--line); text-decoration: none; color: var(--ink) }
 .gametile.pk { --gc: var(--pk) } .gametile.mtg { --gc: var(--mtg) } .gametile.ygo { --gc: var(--ygo) } .gametile.op { --gc: var(--op) }
-.fan { position: relative; display: block; height: 118px; overflow: hidden; background: var(--gc) }
-.fan::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 55%, rgb(0 0 0 / 0.18)) }
+.fan { position: relative; display: block; height: 118px; overflow: hidden; background: var(--gc);
+	/* Light from above: the game's colour, a little brighter at the top, a little deeper at the bottom */
+	background: linear-gradient(172deg in oklch, color-mix(in oklch, var(--gc), white 16%), var(--gc) 52%, color-mix(in oklch, var(--gc), black 20%)) }
 .fanimg { position: absolute; left: 50%; bottom: -22px; width: 64px; aspect-ratio: 63 / 88; margin-left: -32px; border-radius: 4px; object-fit: cover; display: block;
 	background: var(--s2); box-shadow: 0 3px 10px rgb(0 0 0 / 0.35); transform-origin: 50% 100% }
 .fanimg:nth-child(1) { transform: translateX(-30px) rotate(-16deg) }
@@ -358,3 +359,20 @@ button.row { width: 100%; border: 0; background: none; color: inherit; text-alig
 .sheet .rows { max-height: 46vh; overflow: auto }
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px }
 .check input { width: 20px; height: 20px; accent-color: var(--accent) }
+
+/* Holo, reverse and foil versions: an iridescent sheen over the picture (pic() in app.js).
+   Still in lists; it slowly sweeps on the card page and the scanner proposal, unless the phone asks
+   for less motion. Only transform moves, so the phone's GPU does the work. */
+.foil { position: relative; display: inline-block; vertical-align: top; line-height: 0; overflow: hidden; border-radius: 3px; isolation: isolate }
+.foil.big { display: block; border-radius: var(--r-s) }
+.foil::after { content: ""; position: absolute; top: 0; bottom: 0; left: -100%; width: 300%; pointer-events: none; mix-blend-mode: color-dodge; opacity: 0.55;
+	background: linear-gradient(115deg, transparent 32%, rgb(110 210 255 / 0.55) 40%, rgb(190 140 255 / 0.5) 46%, rgb(255 140 200 / 0.5) 52%, rgb(255 230 140 / 0.55) 58%, transparent 66%);
+	transform: translateX(-8%) }
+/* Reverse: the shine sits on the frame more than on the artwork, so it looks lighter and grainier */
+.foil.rev::after { opacity: 0.4; background: repeating-linear-gradient(115deg, rgb(255 255 255 / 0) 0 6px, rgb(170 220 255 / 0.35) 6px 8px),
+	linear-gradient(115deg, transparent 30%, rgb(150 210 255 / 0.5) 45%, rgb(255 200 240 / 0.45) 55%, transparent 70%) }
+.foil.shine::after { animation: holo 3.6s ease-in-out infinite alternate }
+@keyframes holo { from { transform: translateX(-22%) } to { transform: translateX(22%) } }
+@media (prefers-reduced-motion: reduce) { .foil.shine::after { animation: none } }
+.row .foil, .cartline .foil { align-self: center }
+.cartbar .foil .thumb { width: 30px }

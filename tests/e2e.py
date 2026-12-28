@@ -113,6 +113,7 @@ try:
         page.wait_for_selector('#proposal:not([hidden]) #pr-ok', timeout=120000)
         prop = page.locator('#proposal').inner_text()
         check('check mode: card proposed without pressing anything', 'Dracaufeu-ex' in prop and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, prop[:200])
+        check('holo card: iridescent sheen on its picture', page.locator('#proposal .foil.shine').count() == 1)
         print(f'    (recognized after {time.time()-t0:.1f} s)')
         check('reading time shown (Profile option)', page.locator('#diag').is_visible() and ' s' in page.locator('#diag').inner_text(), page.locator('#diag').inner_text())
         page.screenshot(path=f'{SHOTS}/3-proposal.png', full_page=True)
@@ -177,7 +178,8 @@ try:
         page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
         txt = page.locator('#proposal').inner_text()
         check('Yu-Gi-Oh!: game found, card recognized (LOB-FR119)', 'Cupidit' in txt and page.locator('#proposal [data-lang=fr][aria-pressed=true]').count() == 1, txt[:200])
-        page.click('#pr-skip')
+        page.go_back(); page.wait_for_timeout(500)
+        check('Back closes the proposal and stays on the scanner', page.locator('#proposal').is_hidden() and page.evaluate('location.hash') == '#/scan', page.evaluate('location.hash'))
         # Game picked by hand: only Magic is read
         page.click('.gamepick [data-sg=mtg]')
         page.wait_for_timeout(500)
@@ -187,6 +189,11 @@ try:
         check('Magic picked by hand: card recognized', 'Sheoldred' in page.locator('#proposal').inner_text())
         page.click('#pr-skip')
         page.click('.gamepick [data-sg=auto]')
+        page.click('#find'); page.wait_for_selector('#sq', timeout=5000)
+        page.go_back(); page.wait_for_timeout(500)
+        check('Back closes the search sheet and stays on the scanner', page.locator('#sheet').is_hidden() and page.evaluate('location.hash') == '#/scan')
+        page.go_back(); page.wait_for_timeout(800)
+        check('Back again leaves the scanner', page.evaluate('location.hash') != '#/scan', page.evaluate('location.hash'))
 
         # A newer build online: the scanner reloads the database when it opens
         page.goto(URL + '#/binders'); page.wait_for_selector('.kpis')

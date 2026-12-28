@@ -142,11 +142,29 @@ def main():
 	print('RESULT', 'camera OK' if ok else 'camera FAILED', json.dumps(result), 'permission:', tapped)
 
 	native_ok = check_native_reading(cdp)
+	back_ok = check_back_button(cdp)
 
 	# Google backup of the collection (no account): back up, wipe the app's data, restore, check
 	backup_ok = check_backup(cdp)
-	print('SUMMARY camera', ok, 'native reading', native_ok, 'backup', backup_ok)
-	sys.exit(0 if ok and native_ok and backup_ok is not False else 1)
+	print('SUMMARY camera', ok, 'native reading', native_ok, 'back button', back_ok, 'backup', backup_ok)
+	sys.exit(0 if ok and native_ok and back_ok and backup_ok is not False else 1)
+
+
+def check_back_button(cdp):
+	"""The phone's Back closes the open sheet first, then leaves the scanner."""
+	cdp.js("document.querySelector('#find').click(); 1")
+	time.sleep(1.5)
+	opened = cdp.js("!document.querySelector('#sheet').hidden")
+	adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+	time.sleep(1.5)
+	after1 = cdp.js("({ sheetHidden: document.querySelector('#sheet').hidden, hash: location.hash })")
+	adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+	time.sleep(2)
+	after2 = cdp.js("({ hash: location.hash })")
+	ok = bool(opened) and isinstance(after1, dict) and after1.get('sheetHidden') and after1.get('hash') == '#/scan' and isinstance(after2, dict) and after2.get('hash') != '#/scan'
+	print('BACK', 'OK' if ok else 'FAILED', opened, after1, after2, flush=True)
+	shot('3b-after-back')
+	return ok
 
 
 def check_native_reading(cdp):
