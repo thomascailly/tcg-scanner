@@ -94,7 +94,7 @@ for (const g of Object.keys(READERS)) {
 }
 
 const table = ['| Jeu | Extension | Sortie | Cartes | Avec prix | Image | Code | Lecture |', '|---|---|---|---|---|---|---|---|',
-	...rows.map((r) => `| ${NAMES[r.g]} | ${r.name} | ${r.released ? r.d : `à venir (${r.d})`} | ${r.cards} | ${r.priced} | ${r.art ? 'oui' : '—'} | ${r.code || '—'} | ${r.tested ? `${r.read}/${r.tested}` : '—'} |`)]
+	...rows.map((r) => `| ${NAMES[r.g]} | ${r.name} | ${r.released ? r.d : r.d === '?' ? 'sans date' : `à venir (${r.d})`} | ${r.cards} | ${r.priced} | ${r.art ? 'oui' : '—'} | ${r.code || '—'} | ${r.tested ? `${r.read}/${r.tested}` : '—'} |`)]
 console.log(table.join('\n'))
 console.log(`${rows.length} recent or announced sets, ${warnings} warning(s)`)
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Extensions récentes et à venir\n\n${table.join('\n')}\n\n${warnings} alerte(s)\n`)
