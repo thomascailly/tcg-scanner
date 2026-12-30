@@ -307,7 +307,7 @@ i.fanimg { background: rgb(255 255 255 / 0.55); border: 2px solid rgb(0 0 0 / 0.
    illustration's centre on the card. Magic artwork crops (.art) are already the illustration. */
 .setart { position: relative; width: 72px; height: 44px; flex: none; overflow: hidden; border-radius: 6px; background: var(--s2) }
 .setart img { position: absolute; left: 50%; top: 50%; width: var(--w, 120%); max-width: none; transform: translate(-50%, var(--y, -30%)) }
-.setart.pk { --w: 122%; --y: -30% } .setart.mtg { --w: 118%; --y: -33% } .setart.ygo { --w: 132%; --y: -46% } .setart.op { --w: 112%; --y: -33% }
+.setart.pk { --w: 122%; --y: -30% } .setart.mtg { --w: 118%; --y: -33% } .setart.ygo { --w: 132%; --y: -46% } .setart.op { --w: 112%; --y: -25% }
 .setart.art img { inset: 0; width: 100%; height: 100%; object-fit: cover; transform: none }
 .setart img.ph { inset: 0; width: 100%; height: 100%; object-fit: contain; transform: none }
 .tag { flex: none; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--s2); color: var(--ink); border: 1px solid var(--line) }

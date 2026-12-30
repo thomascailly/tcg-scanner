@@ -57,8 +57,10 @@ for (const g of Object.keys(GAMES)) {
 	for (const [i, { lang, cards }] of bySet) {
 		const set = sets[i]
 		if (!set) continue
-		const ranked = cards.map((c) => ({ c, p: priceOf(c.i, eur, usd), r: rarityScore(c.r) }))
-			.sort((a, b) => b.p - a.p || b.r - a.r)
+		// Gold cards (hyper rare) are a gold sheet with little to recognise: they come after the others
+		const gold = (c) => /hyper|gold/i.test(c.r ?? '') ? 1 : 0
+		const ranked = cards.map((c) => ({ c, p: priceOf(c.i, eur, usd), r: rarityScore(c.r), gd: gold(c) }))
+			.sort((a, b) => a.gd - b.gd || b.p - a.p || b.r - a.r)
 		for (const { c, p } of ranked) {
 			const x = forImage(g, c)
 			if (g === 'mtg' && x.im) { out[set.id] = [1, `https://cards.scryfall.io/art_crop/front/${x.im[0]}/${x.im[1]}/${x.im}.jpg`]; if (p) priced++; break }
