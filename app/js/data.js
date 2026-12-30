@@ -28,6 +28,8 @@ const optional = (path) => getJson(path).catch(() => null)
 
 /** Three cards per game for the home page (built each night); null when not there. */
 export const loadShowcase = () => optional('showcase.json')
+/** One picture per set (artwork of its most valuable card), built each night; null when not there. */
+export const loadSetArt = (g) => optional(`${g}/setart.json`)
 
 export const meta = { usdPerEur: 1.0704, rateDate: '2026-12-18' }
 const G = {}           // per-game data, loaded on demand

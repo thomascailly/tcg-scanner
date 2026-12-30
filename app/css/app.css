@@ -188,6 +188,7 @@ details summary { cursor: pointer; min-height: 32px; color: var(--muted) }
 .guide { position: absolute; left: 50%; top: 50%; height: 84%; max-width: 86%; aspect-ratio: 63 / 88; transform: translate(-50%, -50%); border-radius: 12px; box-shadow: 0 0 0 9999px #000a; border: 2px solid var(--accent-hi); pointer-events: none }
 .status { position: absolute; left: 10px; top: 10px; z-index: 2; background: #000c; color: #fff; padding: 3px 10px; border-radius: var(--r-s); font-size: 13px; max-width: calc(100% - 80px) }
 .status[data-k=blur] { color: var(--warn) }
+.status[data-k=dark], .status[data-k=empty], .status[data-k=idle] { color: var(--muted) }
 .focus-dot { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border: 2px solid var(--accent-hi); border-radius: 50%; pointer-events: none }
 
 /* Scanner page: fits the screen, nothing to scroll. Buttons sit on the picture, the basket bar under it */
@@ -301,7 +302,16 @@ i.fanimg { background: rgb(255 255 255 / 0.55); border: 2px solid rgb(0 0 0 / 0.
 .setrow b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .setlogo { width: 72px; height: 40px; flex: none; object-fit: contain; border-radius: 6px }
 .setlogo.icon { filter: invert(1) brightness(0.92); padding: 6px; object-fit: contain }
+/* Set picture: the artwork of the set's most valuable card. The card scan is enlarged and moved so the
+   illustration fills the frame; --w is the card width relative to the frame, --y the height of the
+   illustration's centre on the card. Magic artwork crops (.art) are already the illustration. */
+.setart { position: relative; width: 72px; height: 44px; flex: none; overflow: hidden; border-radius: 6px; background: var(--s2) }
+.setart img { position: absolute; left: 50%; top: 50%; width: var(--w, 120%); max-width: none; transform: translate(-50%, var(--y, -30%)) }
+.setart.pk { --w: 122%; --y: -30% } .setart.mtg { --w: 118%; --y: -33% } .setart.ygo { --w: 132%; --y: -46% } .setart.op { --w: 112%; --y: -33% }
+.setart.art img { inset: 0; width: 100%; height: 100%; object-fit: cover; transform: none }
+.setart img.ph { inset: 0; width: 100%; height: 100%; object-fit: contain; transform: none }
 .tag { flex: none; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--s2); color: var(--ink); border: 1px solid var(--line) }
+.tag.new { background: var(--accent); border-color: var(--accent); color: var(--accent-ink) }
 
 /* Pills: horizontally scrolling tabs (themes) and the game choice in the scanner */
 .pills { display: flex; gap: 6px; overflow-x: auto; margin: 10px 0 8px; padding-bottom: 4px; scrollbar-width: none }
@@ -324,6 +334,24 @@ i.fanimg { background: rgb(255 255 255 / 0.55); border: 2px solid rgb(0 0 0 / 0.
 .cardgrid .price { text-align: left; font-size: 13px }
 .cardgrid .price small { display: inline; font-size: 11px }
 .gimg { width: 100%; aspect-ratio: 63 / 88; border-radius: 5px; background: var(--s2); object-fit: cover; display: block }
+/* One binder: game filter, sort and view switch, then a list or a grid of cards */
+.bgames button { display: inline-flex; align-items: center; gap: 7px }
+.bgames button small { font-size: 12px; font-weight: 600; color: var(--muted) }
+.bgames button[aria-pressed=true] small { color: inherit; opacity: 0.7 }
+.bgames .badge { width: 22px; height: 22px; border-radius: 6px; font-size: 7px; margin-left: -6px }
+.bgames .badge > i { box-shadow: none }
+.btools { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0 2px }
+.btools .inline-label { white-space: nowrap; min-width: 0; flex: 1 }
+.btools .inline-label select { flex: 1; min-width: 0; max-width: 240px }
+.viewseg { flex: none; flex-wrap: nowrap }
+.viewseg button { min-height: 36px; padding: 6px 9px; display: grid; place-items: center }
+.viewseg svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round }
+.viewseg rect { fill: currentColor; stroke: none }
+#bsum:empty { display: none }
+.binder-cards { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)) }
+.gpic { position: relative; display: block }
+.gpic .foil { display: block; border-radius: 5px }
+.qtybadge { position: absolute; right: 5px; bottom: 5px; padding: 2px 6px; border-radius: 999px; background: rgb(22 24 31 / 0.86); color: var(--ink); font-size: 12px; font-weight: 700; line-height: 1.3 }
 
 /* Scanner basket bar, and the basket page */
 .cartbar {

@@ -81,4 +81,6 @@ if(fs.existsSync('$CACHE/ecb.xml')){const x=fs.readFileSync('$CACHE/ecb.xml','ut
 m.built=new Date().toISOString();m.games='$GAMES'.split(' ');fs.writeFileSync(p,JSON.stringify(m,null,1));console.log('meta',JSON.stringify(m))"
 # Three cards per game for the home page
 node scripts/build-showcase.mjs "$OUT"
+# One picture per set for the set lists (the artwork of its most valuable card)
+node scripts/build-setart.mjs "$OUT"
 du -sh "$OUT"/* | sort -h

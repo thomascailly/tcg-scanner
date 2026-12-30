@@ -143,18 +143,25 @@ try:
         check('search from the scanner adds to the basket', cart_count(page) == 1 and page.locator('#sheet').is_hidden(), str(cart_count(page)))
         page.click('#cartbar #undo'); page.wait_for_timeout(400)
 
-        # Auto mode: straight to the basket, once
-        page.click('[data-mode=auto]')
+        # Auto mode hidden for now: every card is checked; a live card is proposed again once unlocked
+        check('scanner: no Auto / check mode switch (hidden for now)', page.locator('[data-mode]').count() == 0)
         page.evaluate("window.__app.state.scanner.resume({ unlock: true })")
-        page.wait_for_selector('#cartbar #undo', timeout=120000)
-        check('auto mode: added with no confirmation', page.locator('#proposal').is_hidden())
-        page.wait_for_timeout(6000)
-        check('auto mode: no duplicate while the card stays', cart_count(page) == 1, str(cart_count(page)))
+        page.wait_for_selector('#proposal:not([hidden]) #pr-ok', timeout=120000)
+        page.click('#pr-ok')
+        page.wait_for_selector('#cartbar #undo', timeout=5000)
         check('basket bar under the camera', '1 carte' in page.locator('#cartbar').inner_text())
-        page.screenshot(path=f'{SHOTS}/4-auto.png', full_page=True)
+        # A black or flat picture has nothing to read: the scanner pauses
+        levels = page.evaluate("""(async () => {
+            const s = await import('./js/scan.js')
+            const c = (fill) => { const x = document.createElement('canvas'); x.width = 240; x.height = 336; const g = x.getContext('2d'); g.fillStyle = fill; g.fillRect(0, 0, 240, 336); return x }
+            const card = document.createElement('canvas'); card.width = 240; card.height = 336
+            card.getContext('2d').drawImage(document.querySelector('#cam video'), 0, 0, 240, 336)
+            return [s.emptyPicture(c('#050505')), s.emptyPicture(c('#8a7f70')), s.emptyPicture(card)]
+        })()""")
+        check('black picture: paused; flat picture: paused; card: read', levels == ['dark', 'flat', None], levels)
+        page.screenshot(path=f'{SHOTS}/4-scanner.png', full_page=True)
 
         # Imported photos always ask: old card without set code, Japanese card
-        page.click('[data-mode=check]')
         for f, expect in (('card_old.jpg', 'Charizard'), ('card_ja.jpg', 'ピカチュウ')):
             page.set_input_files('#photo', os.path.join(ROOT, f))
             page.wait_for_selector('#proposal:not([hidden])', timeout=120000)
@@ -235,6 +242,22 @@ try:
             .querySelectorAll('.peek small')].map((s) => parseFloat(s.textContent.replace(/[^0-9,]/g, '').replace(',', '.')))""")
         check('binders page: preview of the most valuable cards, highest first', len(prices) == 2 and prices[0] >= prices[1], prices)
         page.screenshot(path=f'{SHOTS}/6b-binders.png', full_page=True)
+        # One binder: games filter, value sort both ways, list or cards
+        page.locator('.bcard', has_text='Classeur scan').click()
+        page.wait_for_selector('#items .row', timeout=20000)
+        check('binder: a filter per game in it (all + Pokémon + Magic)', page.locator('.bgames [data-only]').count() == 3, page.locator('.bgames').inner_text() if page.locator('.bgames').count() else 'none')
+        names = lambda: page.eval_on_selector_all('#items b', 'els => els.map((e) => e.textContent)')
+        page.select_option('#sort', 'value'); page.wait_for_timeout(300); desc = names()
+        page.select_option('#sort', 'valueAsc'); page.wait_for_timeout(300); asc = names()
+        check('binder: value sort, highest or lowest first', len(desc) == 2 and asc == desc[::-1], [desc, asc])
+        page.click('.bgames [data-only=mtg]'); page.wait_for_timeout(300)
+        check('binder: Magic only', names() == ['Sheoldred, l\'Apocalypse'] or (len(names()) == 1 and 'Sheoldred' in names()[0]), names())
+        page.click('[data-view=cards]'); page.wait_for_timeout(300)
+        check('binder: cards view', page.locator('#items.binder-cards li img').count() == 1 and page.locator('#items .gimg').count() == 1)
+        page.click('.bgames [data-only=all]'); page.wait_for_timeout(300)
+        page.screenshot(path=f'{SHOTS}/6c-binder-cards.png', full_page=True)
+        page.click('[data-view=list]'); page.select_option('#sort', 'value')
+        page.goto(URL + '#/binders'); page.wait_for_selector('.kpis')
 
         # Profile: account name and total value, then English
         page.goto(URL + '#/profile')
@@ -252,7 +275,9 @@ try:
 finally:
     srv.terminate()
 
-real = [e for e in errors if 'net::ERR' not in e]
+# Tesseract's own notes about specks it skips inside a picture are not errors of the app
+TESS_NOTES = ('Image too small to scale', 'Line cannot be recognized')
+real = [e for e in errors if 'net::ERR' not in e and not e.startswith(TESS_NOTES)]
 check('no JavaScript error', not real, real[:5])
 print(f"\n{sum(r for _, r in results)}/{len(results)} checks passed")
 sys.exit(0 if all(r for _, r in results) else 1)

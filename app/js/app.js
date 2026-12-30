@@ -4,7 +4,7 @@ import { GAMES, GAME_IDS } from './games.js'
 import {
 	meta, loadMeta, checkUpdate, loadSets, loadGame, loadCatalog, game as G, findCard, setName, imageUrls, placeholder,
 	priceOf, defaultVariant, variantsOf, variantLabel, trendOf, trendLabel, searchCards, historyOf,
-	setsByDate, themesOf, cardsOfSet, isUpcoming, loadShowcase,
+	setsByDate, themesOf, cardsOfSet, isUpcoming, loadShowcase, loadSetArt,
 	fmtEur, fmtUsd, fmtDay, fmtDate, pct, signedEur,
 } from './data.js'
 import { store, settings, cart, profile } from './store.js'
@@ -28,6 +28,8 @@ import { nameScore } from './ocr-match.js'
 		indexes: {},
 		indexOrder: [],
 		codeSets: null,
+		setArt: {},
+		newSets: {},
 		showcase: null,
 		cleanup: null,
 	}
@@ -66,19 +68,32 @@ import { nameScore } from './ocr-match.js'
 		if (!(el instanceof HTMLImageElement) || !el.dataset.ph) return
 		const rest = (el.dataset.fb ?? '').split('|').filter(Boolean)
 		if (rest.length) { el.dataset.fb = rest.slice(1).join('|'); el.src = rest[0] }
-		else if (el.src !== el.dataset.ph) { el.classList.remove('icon'); el.src = el.dataset.ph; el.dataset.ph = '' }
+		else if (el.src !== el.dataset.ph) { el.classList.remove('icon'); el.classList.add('ph'); el.src = el.dataset.ph; el.dataset.ph = '' }
 	}, true)
 
 	/** Set logo (Pokémon logo, Magic set symbol), or its code drawn as text. */
 	// Game colours (same as --pk, --mtg, --ygo, --op in the stylesheet), for drawn placeholders
 	const GAME_INK = { pokemon: '#ffd23f', mtg: '#ff9f43', yugioh: '#a77bff', onepiece: '#22c7a9' }
 	const BLANK_CARD = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 63 88'><rect width='63' height='88' rx='4' fill='#f5f6f8' fill-opacity='.6'/></svg>`)
-	function setLogo(g, set, lang) {
+	function setCode(g, set) {
 		const txt = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 40'><rect width='72' height='40' rx='6' fill='#272b36'/><text x='36' y='25' font-family='sans-serif' font-size='12' font-weight='700' fill='${GAME_INK[g]}' text-anchor='middle'>${String(set.ab || set.id).replace(/[<&'"]/g, '').slice(0, 9)}</text></svg>`
-		const ph = 'data:image/svg+xml,' + encodeURIComponent(txt)
+		return 'data:image/svg+xml,' + encodeURIComponent(txt)
+	}
+	function setLogo(g, set, lang) {
+		const ph = setCode(g, set)
 		const urls = GAMES[g].logos(set, lang)
 		const [first, ...rest] = urls.length ? urls : [ph]
 		return `<img class="setlogo${GAMES[g].logoIsIcon && urls.length ? ' icon' : ''}" loading="lazy" alt="" src="${esc(first)}" data-fb="${esc(rest.join('|'))}" data-ph="${esc(ph)}">`
+	}
+	/** Picture of a set in the lists: the artwork of its most valuable card, framed on the illustration. */
+	function setArt(g, set, lang) {
+		const a = state.setArt[g]?.[set.id]
+		if (!a) return setLogo(g, set, lang)
+		const [art, first, ...rest] = a
+		return `<span class="setart ${art ? 'art' : BADGE[g]}"><img loading="lazy" alt="" src="${esc(first)}" data-fb="${esc(rest.join('|'))}" data-ph="${esc(setCode(g, set))}"></span>`
+	}
+	async function ensureSetArt(games) {
+		await Promise.all(games.filter((g) => !(g in state.setArt)).map((g) => loadSetArt(g).then((a) => { state.setArt[g] = a?.s ?? null })))
 	}
 
 	const langChip = (l) => t('lang.short.' + l)
@@ -219,9 +234,33 @@ import { nameScore } from './ocr-match.js'
 	function setRow(g, x, lang, { showGame = false } = {}) {
 		const s = x.s
 		const sub = [showGame ? GAMES[g].name : '', s.d ? fmtDate(s.d) : '', s.t ? t(s.t === 1 ? 'browse.setCount1' : 'browse.setCount', { n: nf(s.t) }) : ''].filter(Boolean).join(' · ')
-		return `<li><a class="setrow" href="#/set/${g}/${encodeURIComponent(s.id)}">${setLogo(g, s, lang)}
+		return `<li><a class="setrow" href="#/set/${g}/${encodeURIComponent(s.id)}">${setArt(g, s, lang)}
 			<span class="main"><b>${esc(setName(s, lang))}</b><span class="sub">${esc(sub)}</span></span>
-			${isUpcoming(s) ? `<span class="tag">${t('browse.upcoming')}</span>` : ''}</a></li>`
+			${isUpcoming(s) ? `<span class="tag">${t('browse.upcoming')}</span>` : state.newSets[g + ':' + s.id] ? `<span class="tag new">${t('browse.new')}</span>` : ''}</a></li>`
+	}
+
+	/**
+	 * Sets that came into the app since the last visit (shown as new for 14 days): the set lists of
+	 * the recent months are remembered per game; on the first visit of a game nothing is new.
+	 */
+	function noteNewSets(all) {
+		const today = new Date().toISOString().slice(0, 10)
+		const cutoff = new Date(Date.now() - 180 * 864e5).toISOString().slice(0, 10)
+		const known = settings.get('knownSets', {}) ?? {}
+		const fresh = Object.fromEntries(Object.entries(settings.get('newSets', {}) ?? {}).filter(([, d]) => Date.now() - Date.parse(d) < 14 * 864e5))
+		const added = []
+		for (const [g, sets] of Object.entries(all)) {
+			if (!sets) continue
+			const ids = sets.filter((x) => !x.d || x.d >= cutoff).map((x) => x.id)
+			if (known[g]) {
+				const before = new Set(known[g])
+				for (const x of sets) if (ids.includes(x.id) && !before.has(x.id) && !fresh[g + ':' + x.id]) { fresh[g + ':' + x.id] = today; added.push({ g, s: x }) }
+			}
+			known[g] = ids
+		}
+		settings.set('knownSets', known); settings.set('newSets', fresh)
+		state.newSets = fresh
+		return added
 	}
 
 	async function viewBrowse(g = settings.get('browseGame', 'all'), tab = null) {
@@ -238,7 +277,7 @@ import { nameScore } from './ocr-match.js'
 		const lang = ui()
 		// Only the set lists (small files): prices and catalogs load when a set is opened
 		const all = {}
-		await Promise.all(GAME_IDS.map((g) => loadSets(g).then((s) => { all[g] = s }).catch(() => null)))
+		await Promise.all([...GAME_IDS.map((g) => loadSets(g).then((s) => { all[g] = s }).catch(() => null)), ensureSetArt(GAME_IDS)])
 		const games = GAME_IDS.filter((g) => all[g])
 		const show = (await ensureShowcase())?.games ?? {}
 		const tiles = games.map((g) => {
@@ -255,12 +294,21 @@ import { nameScore } from './ocr-match.js'
 				<span class="fan" aria-hidden="true">${fan}</span>
 				<span class="gt-text"><b>${esc(GAMES[g].name)}</b><span class="sub">${t('browse.nCards', { n: nf(cards) })}</span><span class="sub">${t('browse.nSets', { n: nf(all[g].length) })}</span></span></a></li>`
 		}).join('')
-		const latest = games.flatMap((g) => setsByDate(g, all[g]).filter((x) => !isUpcoming(x.s) && (GAMES[g].inLatest?.(x.s) ?? true)).slice(0, 8).map((x) => ({ g, x })))
-			.sort((a, b) => (b.x.s.d ?? '').localeCompare(a.x.s.d ?? '')).slice(0, 12)
+		const added = noteNewSets(Object.fromEntries(games.map((g) => [g, all[g]])))
+		if (added.length) toast(t(added.length === 1 ? 'browse.added1' : 'browse.added', { n: added.length, names: added.slice(0, 3).map(({ g, s }) => setName(s, cardLangFor(g, s))).join(', ') }))
+		const pick = (filter, n) => games.flatMap((g) => setsByDate(g, all[g]).filter((x) => filter(g, x) && (GAMES[g].inLatest?.(x.s) ?? true)).slice(0, n).map((x) => ({ g, x })))
+		const latest = pick((g, x) => !isUpcoming(x.s), 8).sort((a, b) => (b.x.s.d ?? '').localeCompare(a.x.s.d ?? '')).slice(0, 12)
+		// New in the app (since the last visit), then the sets announced, soonest first
+		const fresh = pick((g, x) => state.newSets[g + ':' + x.s.id], 20).sort((a, b) => (b.x.s.d ?? '9').localeCompare(a.x.s.d ?? '9')).slice(0, 8)
+		const soon = games.flatMap((g) => setsByDate(g, all[g]).filter((x) => isUpcoming(x.s) && (GAMES[g].inLatest?.(x.s) ?? true)).map((x) => ({ g, x })))
+			.sort((a, b) => a.x.s.d.localeCompare(b.x.s.d)).slice(0, 8)
+		const list = (items) => `<ul class="sets">${items.map(({ g, x }) => setRow(g, x, cardLangFor(g, x.s), { showGame: true })).join('')}</ul>`
 		main.innerHTML = `<h1>${t('browse.allTitle')}</h1>
 			<ul class="gametiles">${tiles}</ul>
+			${fresh.length ? `<h2>${t('browse.newTitle')}</h2>${list(fresh)}` : ''}
 			<h2>${t('browse.latestAll')}</h2>
-			<ul class="sets">${latest.map(({ g, x }) => setRow(g, x, cardLangFor(g, x.s), { showGame: true })).join('')}</ul>`
+			${list(latest)}
+			${soon.length ? `<h2>${t('browse.soonTitle')}</h2>${list(soon)}` : ''}`
 	}
 	/** Language used to show a set: the chosen card language when the set exists in it. */
 	function cardLangFor(g, set) {
@@ -271,7 +319,8 @@ import { nameScore } from './ocr-match.js'
 
 	async function browseGame(main, g, tab) {
 		let sets
-		try { sets = await loadSets(g) } catch (e) { main.innerHTML = `<p class="empty">${esc(t('error.load', { msg: e.message }))}</p>`; return }
+		try { [sets] = await Promise.all([loadSets(g), ensureSetArt([g])]) } catch (e) { main.innerHTML = `<p class="empty">${esc(t('error.load', { msg: e.message }))}</p>`; return }
+		noteNewSets({ [g]: sets })
 		const themes = themesOf(g, ui(), sets)
 		const tabs = [['latest', t('browse.tab.latest')], ...themes.map((th) => [th.key, th.label]), ['trends', t('browse.tab.trends')]]
 		if (!tabs.some(([k]) => k === tab)) tab = settings.get('tab.' + g, 'latest')
@@ -568,18 +617,52 @@ import { nameScore } from './ocr-match.js'
 		})
 	}
 
+	const BINDER_SORTS = ['value', 'valueAsc', 'name', 'added', 'risk']
+	const VIEW_ICON = {
+		list: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="4" height="5" rx="1"/><rect x="3" y="14.5" width="4" height="5" rx="1"/><path d="M10 7h11M10 17h11"/></svg>',
+		cards: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="10" rx="1.2"/><rect x="13.5" y="3" width="7.5" height="10" rx="1.2"/><rect x="3" y="15" width="7.5" height="6" rx="1.2"/><rect x="13.5" y="15" width="7.5" height="6" rx="1.2"/></svg>',
+	}
+
 	async function viewBinder(id) {
 		const b = await store.binder(id)
 		if (!b) { location.hash = '#/binders'; return }
+		await ensureShowcase().catch(() => {})
 		for (const k of new Set(b.items.map((i) => i.game + '|' + i.lang))) { const [g, l] = k.split('|'); await loadCatalog(g, l) }
 		const st = await statsOf(b.items)
 		let sort = settings.get('binderSort', 'value')
-		const render = () => {
-			const rows = b.items.map((it) => ({ it, card: findCard(it.game, it.lang, it.id), p: priceOf(it.game, it.id, it.variant).value ?? -1, tr: trendOf(it.game, it.id, it.variant) })).filter((r) => r.card)
-			const by = { value: (a, c) => c.p * c.it.qty - a.p * a.it.qty, name: (a, c) => a.card.n.localeCompare(c.card.n), added: (a, c) => c.it.addedAt - a.it.addedAt, risk: (a, c) => (c.tr?.down ?? -1) - (a.tr?.down ?? -1) }
+		if (!BINDER_SORTS.includes(sort)) sort = 'value'
+		let mode = settings.get('binderView', 'list') === 'cards' ? 'cards' : 'list'
+		const games = GAME_IDS.filter((g) => b.items.some((it) => it.game === g))
+		let only = settings.get('binderGame.' + id, 'all')
+		if (!games.includes(only)) only = 'all'
+		const countOf = (items) => items.reduce((a, it) => a + it.qty, 0)
+
+		const render = async () => {
+			const items = only === 'all' ? b.items : b.items.filter((it) => it.game === only)
+			const rows = items.map((it) => ({ it, card: findCard(it.game, it.lang, it.id), p: priceOf(it.game, it.id, it.variant).value, tr: trendOf(it.game, it.id, it.variant) })).filter((r) => r.card)
+			// Value: the price of one card, highest or lowest first; cards without a price always last
+			const byValue = (dir) => (a, c) => (a.p == null) - (c.p == null) || dir * ((a.p ?? 0) - (c.p ?? 0)) || dir * (a.p ?? 0) * (a.it.qty - c.it.qty) || a.card.n.localeCompare(c.card.n)
+			const by = {
+				value: byValue(-1), valueAsc: byValue(1),
+				name: (a, c) => a.card.n.localeCompare(c.card.n), added: (a, c) => c.it.addedAt - a.it.addedAt,
+				risk: (a, c) => (c.tr?.down ?? -1) - (a.tr?.down ?? -1),
+			}
 			rows.sort(by[sort])
-			$('#items').innerHTML = rows.length ? rows.map(({ it, card }) => `${row(it.game, card, it.lang, { variant: it.variant, qty: it.qty, extra: `<span class="sub">${esc(GAMES[it.game].name)} · ${esc(it.condition)}</span>` })}
-				<li class="qty"><span class="stepper small"><button data-dec="${esc(it.key)}" aria-label="${t('qty.less')}">−</button><span>${it.qty}</span><button data-inc="${esc(it.key)}" aria-label="${t('qty.more')}">+</button></span></li>`).join('') : `<li class="empty">${t('binder.empty')}</li>`
+			const fst = only === 'all' ? null : await statsOf(items)
+			$('#bsum').textContent = fst ? t('binder.filtered', { game: GAMES[only].name, n: nf(fst.count), v: fmtEur(fst.value) }) : ''
+			const list = $('#items')
+			list.className = mode === 'cards' ? 'cardgrid binder-cards' : 'rows'
+			if (!rows.length) { list.innerHTML = `<li class="empty">${t('binder.empty')}</li>`; return }
+			list.innerHTML = mode === 'cards'
+				? rows.map(({ it, card, p }) => {
+					const s = G(it.game).sets[card.s]
+					return `<li><a href="#/card/${it.game}/${it.lang}/${encodeURIComponent(card.i)}">
+						<span class="gpic">${pic(it.game, card, it.lang, it.variant, { cls: 'gimg' })}${it.qty > 1 ? `<span class="qtybadge">×${it.qty}</span>` : ''}</span>
+						<b>${esc(card.n)}</b><span class="sub"><span class="flag">${langChip(it.lang)}</span> ${esc(GAMES[it.game].numberLabel(card, s))}</span>
+						<span class="price">${p != null ? fmtEur(p) : priceHtml(priceOf(it.game, card.i, it.variant))}</span></a></li>`
+				}).join('')
+				: rows.map(({ it, card }) => `${row(it.game, card, it.lang, { variant: it.variant, qty: it.qty, extra: `<span class="sub">${esc(GAMES[it.game].name)} · ${esc(it.condition)}</span>` })}
+				<li class="qty"><span class="stepper small"><button data-dec="${esc(it.key)}" aria-label="${t('qty.less')}">−</button><span>${it.qty}</span><button data-inc="${esc(it.key)}" aria-label="${t('qty.more')}">+</button></span></li>`).join('')
 			$$('[data-dec],[data-inc]').forEach((btn) => btn.addEventListener('click', async () => {
 				const key = btn.dataset.dec ?? btn.dataset.inc
 				const it = b.items.find((x) => x.key === key)
@@ -588,17 +671,31 @@ import { nameScore } from './ocr-match.js'
 				await store.save(b); viewBinder(id)
 			}))
 		}
+		const pill = (k, label, n, badge = '') => `<button data-only="${k}" aria-pressed="${k === only}">${badge}${esc(label)}<small>${nf(n)}</small></button>`
 		view.innerHTML = `
 			<p class="crumb"><a href="#/binders">‹ ${t('binder.back')}</a></p>
 			<h1>${esc(b.name)}</h1>
 			<dl class="kpis"><div><dt>${t('binder.value')}</dt><dd>${fmtEur(st.value)}</dd></div><div><dt>${t('binder.4w')}</dt><dd class="${st.change >= 0 ? 'up' : 'down'}">${signedEur(st.change)}</dd></div><div><dt>${t('binders.cards')}</dt><dd>${st.count}</dd></div></dl>
-			<div class="inline"><label class="small" for="sort">${t('binder.sort')}</label><select id="sort">${['value', 'name', 'added', 'risk'].map((k) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${t('binder.sort.' + k)}</option>`).join('')}</select></div>
+			${games.length > 1 ? `<div class="pills bgames" role="group" aria-label="${t('binder.games')}">${pill('all', t('browse.all'), st.count)}${games.map((g) => pill(g, GAMES[g].name, countOf(b.items.filter((it) => it.game === g)), gameBadge(g))).join('')}</div>` : ''}
+			<div class="btools">
+				<label class="small inline-label">${t('binder.sort')} <select id="sort">${BINDER_SORTS.map((k) => `<option value="${k}" ${k === sort ? 'selected' : ''}>${t('binder.sort.' + k)}</option>`).join('')}</select></label>
+				<span class="seg viewseg" role="group" aria-label="${t('binder.view')}">${['list', 'cards'].map((k) => `<button data-view="${k}" aria-pressed="${k === mode}" aria-label="${t('binder.view.' + k)}" title="${t('binder.view.' + k)}">${VIEW_ICON[k]}</button>`).join('')}</span>
+			</div>
+			<p class="muted small" id="bsum"></p>
 			<ul class="rows" id="items"></ul>
 			<details class="manage"><summary>${t('binder.manage')}</summary>
 				<div class="inline"><input id="rn" type="text" value="${esc(b.name)}" aria-label="${t('binder.rename')}"><button class="btn" id="rn-ok">${t('binder.rename')}</button></div>
 				<button class="btn danger" id="del">${t('binder.delete')}</button>
 			</details>`
 		$('#sort').addEventListener('change', (e) => { sort = e.target.value; settings.set('binderSort', sort); render() })
+		$$('[data-view]').forEach((btn) => btn.addEventListener('click', () => {
+			mode = btn.dataset.view; settings.set('binderView', mode)
+			$$('[data-view]').forEach((x) => x.setAttribute('aria-pressed', String(x === btn))); render()
+		}))
+		$$('[data-only]').forEach((btn) => btn.addEventListener('click', () => {
+			only = btn.dataset.only; settings.set('binderGame.' + id, only)
+			$$('[data-only]').forEach((x) => x.setAttribute('aria-pressed', String(x === btn))); render()
+		}))
 		$('#rn-ok').onclick = async () => { b.name = $('#rn').value.trim() || b.name; await store.save(b); toast(t('binder.renamed')); viewBinder(id) }
 		$('#del').onclick = async () => {
 			const btn = $('#del')
@@ -642,6 +739,9 @@ import { nameScore } from './ocr-match.js'
 		search: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>',
 	}
 
+	// Auto mode (cards straight to the basket) is hidden for now: every card is checked first
+	const SHOW_AUTO_MODE = false
+
 	async function viewScan() {
 		const mode = settings.get('scanMode', 'check')
 		const pick = ['auto', ...GAME_IDS].includes(settings.get('scanPick', 'auto')) ? settings.get('scanPick', 'auto') : 'auto'
@@ -650,12 +750,12 @@ import { nameScore } from './ocr-match.js'
 		// Everything on one screen: mode, picture with its buttons and the game choice, then the basket bar
 		view.innerHTML = `
 			<div class="scanpage">
-				<div class="scanbar">
+				${SHOW_AUTO_MODE ? `<div class="scanbar">
 					<div class="seg" role="group" aria-label="${t('scan.mode')}">
 						<button data-mode="auto" aria-pressed="${mode === 'auto'}">${t('scan.mode.auto')}</button>
 						<button data-mode="check" aria-pressed="${mode === 'check'}">${t('scan.mode.check')}</button>
 					</div>
-				</div>
+				</div>` : ''}
 				<div class="cam" id="cam">
 					<video playsinline muted autoplay></video>
 					<div class="guide" id="guide" aria-hidden="true"></div>
@@ -734,7 +834,7 @@ import { nameScore } from './ocr-match.js'
 
 		// Each time the scanner opens: is a newer nightly build online? If so, reload catalogs and prices
 		const updated = await checkUpdate()
-		if (updated) { state.indexes = {}; state.indexOrder = []; state.codeSets = null; toast(t('scan.updated', { date: fmtDate(updated) })) }
+		if (updated) { forgetLoaded(); lastCheck = Date.now(); toast(t('scan.updated', { date: fmtDate(updated) })) }
 		if (!here()) return
 		try {
 			const first = GAME_IDS.includes(pick) ? pick : state.scanGame
@@ -894,7 +994,7 @@ import { nameScore } from './ocr-match.js'
 	async function handleResult(r, { scanner }) {
 		const top = r.results[0]
 		if (r.game && top) { state.scanGame = r.game; settings.set('scanGame', r.game) }
-		const auto = settings.get('scanMode', 'check') === 'auto'
+		const auto = SHOW_AUTO_MODE && settings.get('scanMode', 'check') === 'auto'
 		if (auto && r.strong && !r.fromPhoto) { toCart(r.game, top, await detectLang(r, top)); return }
 		scanner.pause()
 		await propose(r)
@@ -1154,6 +1254,7 @@ import { nameScore } from './ocr-match.js'
 				${lines.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
 				${models.map((l) => `<p class="small">${esc(l)}</p>`).join('')}
 				<p class="small muted">${t('settings.sources')}</p>
+				<button class="btn" id="upd">${t('settings.checkUpdate')}</button>
 			</section>
 			<section><h3>${t('settings.reset')}</h3><button class="btn danger" id="wipe">${t('settings.wipe')}</button></section></div>`
 		$('#pf').addEventListener('submit', (e) => { e.preventDefault(); profile.setName($('#pf-name').value); toast(t('profile.saved')); viewProfile() })
@@ -1165,6 +1266,12 @@ import { nameScore } from './ocr-match.js'
 		}))
 		$('#unbuy')?.addEventListener('click', () => { ads.resetPremium(); viewProfile() })
 		$('#diag-on').addEventListener('change', (e) => settings.set('scanDiag', e.target.checked))
+		$('#upd').onclick = async () => {
+			const btn = $('#upd'); btn.disabled = true; btn.textContent = t('scan.status.checking')
+			const updated = await refreshData({ announce: false }).catch(() => null)
+			toast(updated ? t('scan.updated', { date: fmtDate(updated) }) : t('settings.upToDate', { date: fmtDate(meta.built) }))
+			if (!updated && btn.isConnected) { btn.disabled = false; btn.textContent = t('settings.checkUpdate') }
+		}
 		$('#exp').onclick = async () => {
 			const blob = new Blob([await store.exportAll()], { type: 'application/json' })
 			const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `classeur-tcg-${new Date().toLocaleDateString('fr-CA')}.json`; a.click()
@@ -1181,6 +1288,24 @@ import { nameScore } from './ocr-match.js'
 			toast(t('settings.wiped')); viewProfile()
 		}
 	}
+
+	// ---------- new data: each night's build brings new sets, new cards and prices ----------
+	// The scanner checks when it opens; the app also checks when it comes back to the screen (at most
+	// every 30 minutes) and every 6 hours while it stays open. A new build reloads the current page,
+	// unless a sheet or the scanner is in use.
+	let lastCheck = Date.now()
+	function forgetLoaded() { state.indexes = {}; state.indexOrder = []; state.codeSets = null; state.showcase = null; state.setArt = {} }
+	async function refreshData({ announce = true } = {}) {
+		lastCheck = Date.now()
+		const updated = await checkUpdate()
+		if (!updated) return null
+		forgetLoaded()
+		if (announce) toast(t('scan.updated', { date: fmtDate(updated) }))
+		if (!overlays.length && !/^#\/(scan|cart)/.test(location.hash)) await route()
+		return updated
+	}
+	document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastCheck > 30 * 60e3) refreshData() })
+	setInterval(() => { if (!document.hidden && Date.now() - lastCheck > 6 * 3600e3) refreshData() }, 15 * 60e3)
 
 	// ---------- router ----------
 	async function route() {

@@ -47,6 +47,8 @@ jobs:
         run: bash scripts/build-all.sh
       - name: Recognition tests
         run: node scripts/test-ocr-match.mjs build/data/pokemon build/data/mtg build/data/yugioh build/data/onepiece
+      - name: New and announced sets (cards, prices, pictures, reading)
+        run: node scripts/check-fresh.mjs build/data
       - name: Archive today's Cardmarket snapshot
         run: |
           git config user.name "github-actions[bot]"

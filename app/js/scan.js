@@ -3,7 +3,8 @@
 // Every ~300 ms the frame inside the on-screen frame is cut out. When the picture is still and sharp
 // enough, the reader reads the printed code (set code + number, or Yu-Gi-Oh! printing code), then the
 // name if needed, and the result is handed to the app. After a card is recognized, the scanner waits
-// for the picture to change (next card) before reading again.
+// for the picture to change (next card) before reading again. A black or flat picture, or one that
+// stays the same after three empty reads, pauses the reading; nothing runs while the app is hidden.
 import { CONFIG } from './config.js'
 import { GAMES } from './games.js'
 import { guessGame, parseHp } from './ocr-match.js'
@@ -104,6 +105,20 @@ function diff(a, b) {
 	let s = 0
 	for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i])
 	return s / a.length
+}
+/**
+ * Brightness and contrast of a small grey picture. A black picture (lens covered, phone face down,
+ * in a pocket) or a flat one (a bare table, the ceiling) has nothing to read.
+ */
+function level(th) {
+	let sum = 0, sq = 0
+	for (const v of th) { sum += v; sq += v * v }
+	const mean = sum / th.length
+	return { mean, std: Math.sqrt(Math.max(0, sq / th.length - mean * mean)) }
+}
+export function emptyPicture(src) {
+	const { mean, std } = level(thumb(src))
+	return mean < 24 ? 'dark' : std < 7 ? 'flat' : null
 }
 /** Sharpness of a region: variance of the Laplacian (higher = sharper). */
 export function sharpness(src, [y0, y1, x0, x1]) {
@@ -327,7 +342,7 @@ export class Scanner {
 	stopStream() { this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null; this.track = null }
 	stop() { this.running = false; clearTimeout(this.timer); this.stopStream() }
 	pause() { this.paused = true }
-	resume({ unlock = false } = {}) { if (unlock) this.lock = null; this.paused = false; this.lastTop = null }
+	resume({ unlock = false } = {}) { if (unlock) this.lock = null; this.paused = false; this.lastTop = null; this.idle = null; this.misses = 0 }
 
 	/**
 	 * Back cameras, best first for reading a card at 15-25 cm: phones often hand out the ultra-wide or
@@ -386,17 +401,27 @@ export class Scanner {
 
 	async tick() {
 		if (!this.running) return
-		if (this.paused || this.busy || !this.video.videoWidth || document.hidden) return this.schedule()
+		// App in the background or screen off: nothing runs until it is shown again
+		if (document.hidden) { document.addEventListener('visibilitychange', () => this.schedule(150), { once: true }); return }
+		if (this.paused || this.busy || !this.video.videoWidth) return this.schedule()
 		if (!this.guide.isConnected || !this.guide.getBoundingClientRect().width) return this.schedule()
 		let card
 		try { card = cropToGuide(this.video, this.container, this.guide) } catch { return this.schedule() }
 		if (!card.width || !card.height) return this.schedule()
 		const th = thumb(card)
+		// Black or flat picture: no card in front of the lens, the reading pauses and looks again each second
+		const { mean, std } = level(th)
+		if (mean < 24 || std < 7) { this.prev = th; this.idle = null; this.onStatus(mean < 24 ? 'dark' : 'empty'); return this.schedule(1000) }
 		// The native reader is fast: every capture is read straight away, moving or not (a blurred
 		// capture just reads nothing). With Tesseract, a moving card is not worth a read.
 		const fast = usesNativeReader()
 		const moving = !fast && diff(th, this.prev) > 9
 		this.prev = th
+		// Nothing found three times on a picture that does not change: wait for it to change before reading again
+		if (this.idle) {
+			if (diff(th, this.idle) <= 6) { this.onStatus('idle'); return this.schedule(700) }
+			this.idle = null; this.misses = 0
+		}
 		if (this.lock) {
 			// Wait for the next card: the picture must clearly change for two frames in a row
 			this.changed = diff(th, this.lock) > 18 ? this.changed + 1 : 0
@@ -405,7 +430,7 @@ export class Scanner {
 		}
 		if (moving) { this.onStatus('hold'); return this.schedule() }
 		const sharp = sharpness(card, BOTTOM)
-		if (sharp < 6) { this.onStatus('blur'); return this.schedule(200) }
+		if (sharp < 6) { this.onStatus('blur'); return this.schedule(450) }
 		this.busy = true
 		this.onStatus('reading')
 		try {
@@ -417,6 +442,7 @@ export class Scanner {
 				this.misses++
 				this.onStatus(this.misses >= 3 && sharp < 60 ? 'blur' : 'looking')
 				this.lastTop = null
+				if (this.misses >= 3 && !moving) this.idle = th
 			} else if (r.strong || (this.lastTop === r.game + top.card.i && top.score >= 1.8)) {
 				this.misses = 0; this.lastTop = null
 				this.lock = th
@@ -429,7 +455,7 @@ export class Scanner {
 			console.warn(e)
 		} finally {
 			this.busy = false
-			this.schedule(fast ? 60 : 300)
+			this.schedule()
 		}
 	}
 }
